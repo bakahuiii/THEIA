@@ -175,20 +175,6 @@ export function createAuthRuntime({
         return true
       }
       const passwordChoiceClicked = clickPasswordLoginChoice()
-      const state = {
-        flowKeyReady: Boolean(flowKey),
-        publicKeyReady: /^[A-Za-z0-9+/=]{40,}$/.test(publicKey),
-        captcha: captcha || null,
-        mfa: mfa || null,
-        passwordChoiceClicked,
-      }
-      if (!state.flowKeyReady || !state.publicKeyReady) {
-        return { submitted: false, reason: 'authentication-material-pending', ...state, inputs: [] }
-      }
-      // CAPTCHA/MFA is intentionally left for the user. The central page can
-      // expose the requirement only after the first password response, so this
-      // also prevents the bounded retry from repeatedly submitting into it.
-      if (state.captcha) return { submitted: false, reason: 'additional-verification-required', ...state, inputs: [] }
       const documents = [document]
       for (const frame of document.querySelectorAll('iframe')) {
         try { if (frame.contentDocument) documents.push(frame.contentDocument) } catch {}
@@ -198,6 +184,29 @@ export function createAuthRuntime({
         const style = view.getComputedStyle(element)
         return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
       }
+      const hasVisibleCredentialFields = documents.some((current) => {
+        const inputs = [...current.querySelectorAll('input:not([type="hidden"])')].filter(visible)
+        return inputs.some((input) => String(input.type || '').toLowerCase() === 'password')
+          && inputs.some((input) => String(input.type || '').toLowerCase() !== 'password')
+      })
+      const state = {
+        flowKeyReady: Boolean(flowKey),
+        publicKeyReady: /^[A-Za-z0-9+/=]{40,}$/.test(publicKey),
+        captcha: captcha || null,
+        mfa: mfa || null,
+        passwordChoiceClicked,
+        hasVisibleCredentialFields,
+      }
+      // The new SId page owns its encryption inside the rendered login
+      // component and exposes no window.publicKey. Once its credential fields
+      // are visible, let its own submit handler perform that work.
+      if ((!state.flowKeyReady || !state.publicKeyReady) && !hasVisibleCredentialFields) {
+        return { submitted: false, reason: 'authentication-material-pending', ...state, inputs: [] }
+      }
+      // CAPTCHA/MFA is intentionally left for the user. The central page can
+      // expose the requirement only after the first password response, so this
+      // also prevents the bounded retry from repeatedly submitting into it.
+      if (state.captcha) return { submitted: false, reason: 'additional-verification-required', ...state, inputs: [] }
       const setValue = (element, value) => {
         const view = element.ownerDocument.defaultView
         const reactSetter = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set

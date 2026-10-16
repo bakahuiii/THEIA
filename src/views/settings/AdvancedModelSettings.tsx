@@ -26,6 +26,21 @@ const DEFAULT_ADVISOR_CONFIG: CampusState["settings"]["advisorConfig"] = {
   permissionMode: "read-only",
 };
 
+function supportsReasoningEffort(modelName: string): boolean {
+  const normalized = modelName.trim().toLowerCase();
+  // GPT-5+ models support reasoning effort
+  const gptMatch = /^gpt-(\d+)(?:\.(\d+))?/i.exec(normalized);
+  if (gptMatch) {
+    const major = Number(gptMatch[1]);
+    return major >= 5;
+  }
+  // Claude Opus 5.5 does not support reasoning effort, but 5.6+ might
+  if (/^claude-opus-5-5/.test(normalized)) return false;
+  // Other Claude models generally don't support reasoning effort in Responses API
+  if (/^claude-/.test(normalized)) return false;
+  return true;
+}
+
 export function AdvancedModelSettings({
   state,
   status,
@@ -179,6 +194,7 @@ export function AdvancedModelSettings({
     ["advisorDeepModel", "深度顾问", "学业风险、邮件与复杂问答"],
     ["courseworkModel", "课程任务", "作业工作区现有模型流程"],
   ] as const;
+  const modelSupportsReasoning = supportsReasoningEffort(model);
 
   return (
     <section className="settings-section model-service-section">
@@ -346,7 +362,8 @@ export function AdvancedModelSettings({
               <select
                 value={advisorConfig.reasoningEffort}
                 onChange={(event) => setAdvisorConfig((current) => ({ ...current, reasoningEffort: event.target.value as typeof current.reasoningEffort }))}
-                disabled={saving || detecting}
+                disabled={saving || detecting || !modelSupportsReasoning}
+                title={!modelSupportsReasoning ? "当前模型不支持推理强度控制" : undefined}
               >
                 <option value="none">关闭</option>
                 <option value="low">低</option>
@@ -355,6 +372,11 @@ export function AdvancedModelSettings({
                 <option value="xhigh">极高</option>
                 <option value="max">最大</option>
               </select>
+              {!modelSupportsReasoning && (
+                <span className="text-[10px] leading-4 text-[var(--muted-foreground)]">
+                  当前模型不支持推理强度控制
+                </span>
+              )}
             </label>
             <label className="grid min-w-0 gap-1.5">
               <span className="text-xs font-semibold text-[var(--ink)]">预算档位</span>

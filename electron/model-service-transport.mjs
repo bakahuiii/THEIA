@@ -312,11 +312,27 @@ function supportsExplicitPromptCaching(model) {
   return major > 5 || (major === 5 && minor >= 6)
 }
 
+function supportsReasoningEffort(model) {
+  const normalized = String(model || '').trim().toLowerCase()
+  // GPT-5+ models support reasoning effort
+  const gptMatch = /^gpt-(\d+)(?:\.(\d+))?/i.exec(normalized)
+  if (gptMatch) {
+    const major = Number(gptMatch[1])
+    return major >= 5
+  }
+  // Claude Opus 5.5 does not support reasoning effort, but 5.6+ does
+  if (/^claude-opus-5-5/.test(normalized)) return false
+  // Other Claude models generally don't support reasoning effort in Responses API
+  if (/^claude-/.test(normalized)) return false
+  return true
+}
+
 function responsesRequest(model, messages, maxTokens, streaming, reasoningEffort, promptCacheKey, explicitCaching = supportsExplicitPromptCaching(model)) {
   const normalized = Array.isArray(messages) ? messages : []
   const useExplicitCaching = Boolean(promptCacheKey)
     && explicitCaching
     && normalized.some((message) => message?.role === 'system')
+  const useReasoningEffort = supportsReasoningEffort(model) && reasoningEffort && reasoningEffort !== 'none'
   let breakpointSet = false
   const input = normalized.map((message) => {
     const role = message?.role === 'assistant' ? 'assistant' : message?.role === 'system' ? 'system' : 'user'
@@ -334,7 +350,7 @@ function responsesRequest(model, messages, maxTokens, streaming, reasoningEffort
     model,
     input,
     max_output_tokens: maxTokens,
-    ...(reasoningEffort && reasoningEffort !== 'none' ? { reasoning: { effort: reasoningEffort } } : {}),
+    ...(useReasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
     ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
     ...(useExplicitCaching ? { prompt_cache_options: { mode: 'explicit' } } : {}),
     stream: streaming,
@@ -494,4 +510,5 @@ export {
   isPromptCacheUnsupportedResponse,
   isExplicitPromptCacheUnsupportedResponse,
   supportsExplicitPromptCaching,
+  supportsReasoningEffort,
 }

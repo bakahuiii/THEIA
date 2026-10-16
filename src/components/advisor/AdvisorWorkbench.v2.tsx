@@ -696,6 +696,7 @@ export function AdvisorWorkbench({
           reasoningEffort={reasoningEffort}
           permissionMode={permissionMode}
           temperature={temperature}
+          modelName={modelStatus.model}
           onQuestionChange={setQuestion}
           onSubmit={() => void send()}
           onCancel={() => void cancel()}

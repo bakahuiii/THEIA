@@ -20,6 +20,21 @@ function statusText(status: AdvisorRunStatus, characters: unknown, chunks: unkno
   return "按 Enter 发送，Shift + Enter 换行";
 }
 
+function supportsReasoningEffort(modelName: string): boolean {
+  const normalized = modelName.trim().toLowerCase();
+  // GPT-5+ models support reasoning effort
+  const gptMatch = /^gpt-(\d+)(?:\.(\d+))?/i.exec(normalized);
+  if (gptMatch) {
+    const major = Number(gptMatch[1]);
+    return major >= 5;
+  }
+  // Claude Opus 5.5 does not support reasoning effort
+  if (/^claude-opus-5-5/.test(normalized)) return false;
+  // Other Claude models generally don't support reasoning effort
+  if (/^claude-/.test(normalized)) return false;
+  return true;
+}
+
 export function AdvisorComposer({
   textareaRef,
   question,
@@ -34,6 +49,7 @@ export function AdvisorComposer({
   reasoningEffort,
   permissionMode,
   temperature,
+  modelName,
   onQuestionChange,
   onSubmit,
   onCancel,
@@ -56,6 +72,7 @@ export function AdvisorComposer({
   reasoningEffort: CampusState["settings"]["advisorConfig"]["reasoningEffort"];
   permissionMode: CampusState["settings"]["advisorConfig"]["permissionMode"];
   temperature: number;
+  modelName?: string;
   onQuestionChange: (value: string) => void;
   onSubmit: () => void;
   onCancel: () => void;
@@ -65,6 +82,7 @@ export function AdvisorComposer({
   onTemperatureChange: (temperature: number) => void;
   onClear: () => void;
 }) {
+  const modelSupportsReasoning = supportsReasoningEffort(modelName || "");
   return (
     <div className="advisor-v2-composer-wrap">
       <div className="advisor-v2-composer">
@@ -125,7 +143,7 @@ export function AdvisorComposer({
               </label>
               <label>
                 <span>推理力度</span>
-                <select value={reasoningEffort} onChange={(event) => onReasoningChange(event.target.value as typeof reasoningEffort)} disabled={disabled || active}>
+                <select value={reasoningEffort} onChange={(event) => onReasoningChange(event.target.value as typeof reasoningEffort)} disabled={disabled || active || !modelSupportsReasoning} title={!modelSupportsReasoning ? "当前模型不支持推理强度控制" : undefined}>
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
                   <option value="high">High</option>
