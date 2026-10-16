@@ -115,7 +115,7 @@ async function inspectLoadedSourcePage(window, source, fallbackUrl) {
   if (!window || window.isDestroyed()) return { authenticated: false, url: fallbackUrl, html: '' }
   const finalUrl = permittedSourceUrl(window.webContents.getURL() || fallbackUrl)
   const html = await window.webContents.executeJavaScript('document.documentElement?.outerHTML || ""')
-  const loginUrl = /experimental-auth-endpoint|(?:^|\/)login(?:[._/?#]|$)|login_slogin/i.test(finalUrl)
+  const loginUrl = /(?:experimental-auth-endpoint|portal|sidportal)\.buct\.edu\.cn|(?:^|\/)login(?:[._/?#]|$)|login_slogin/i.test(finalUrl)
   // Parsing the homepage is useful evidence for JWGLXT, but detail pages do
   // not contain the homepage menu/profile markers. Treat a non-login page on
   // the expected campus host as authenticated after the explicit login checks.
@@ -238,7 +238,7 @@ async function readSchedulePdfContext(window) {
       labels,
       requestValues,
       ready: Boolean(values.xnm && values.xqm && xsxx?.XNM && xsxx?.XQM && xsxx?.XNMC && xsxx?.XQMMC && xszd),
-      loggedIn: !/experimental-auth-endpoint|(?:^|\\/)login(?:[._/?#]|$)/i.test(location.hostname + location.pathname),
+      loggedIn: !/(?:experimental-auth-endpoint|portal|sidportal)\\.buct\\.edu\\.cn|(?:^|\\/)login(?:[._/?#]|$)/i.test(location.hostname + location.pathname),
       url: currentUrl,
     }
   })()`)

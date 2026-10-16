@@ -4,7 +4,7 @@ import { describeJwSchedulePayload, isStandardCourseCode, parseJwAcademicProgres
 import { parseTheolAssignments, parseTheolCourse, parseTheolCourseResources, parseTheolHome } from '../core/parsers/theol.mjs'
 import { JWGLXT_URLS } from '../core/adapters/jwglxt.mjs'
 import { THEOL_URLS } from '../core/adapters/theol.mjs'
-import { parseAcademicTerm } from '../core/util.mjs'
+import { htmlLooksLikeLogin, parseAcademicTerm } from '../core/util.mjs'
 
 const term = { id: '2026-3', year: 2026, term: '3', label: '2026-2027 第一学期' }
 
@@ -18,9 +18,10 @@ test('JWGLXT homepage parses menus and term metadata', () => {
 
 test('JWGLXT uses its registered unified-authentication callback', () => {
   const login = new URL(JWGLXT_URLS.login)
-  assert.equal(login.hostname, 'experimental-auth-endpoint.buct.edu.cn')
+  assert.equal(login.hostname, 'sidportal.buct.edu.cn')
+  assert.equal(login.pathname, '/login')
   assert.equal(login.searchParams.get('service'), 'https://jwglxt.buct.edu.cn/sso/jziotlogin')
-  assert.match(login.searchParams.get('timestamp') || '', /^\d+$/)
+  assert.equal(login.searchParams.has('timestamp'), false)
 })
 
 test('THEOL keeps its registered SSO callback entry', () => {
@@ -29,9 +30,18 @@ test('THEOL keeps its registered SSO callback entry', () => {
 
 test('JWGLXT central-auth and local login pages are never treated as signed in', () => {
   const central = parseJwHomepage('<iframe src="normal/login-normal.html"></iframe>', 'https://experimental-auth-endpoint.buct.edu.cn/?service=https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin')
+  const sidPortal = parseJwHomepage('<div>用户名密码</div><form method="post"></form>', 'https://sidportal.buct.edu.cn/login?service=https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin')
   const local = parseJwHomepage('<form action="/jwglxt/xtgl/login_slogin.html"><input id="yhm"><input id="mm"><button id="dl">登录</button></form>', 'https://jwglxt.buct.edu.cn/jwglxt/xtgl/login_slogin.html')
   assert.equal(central.loggedIn, false)
+  assert.equal(sidPortal.loggedIn, false)
   assert.equal(local.loggedIn, false)
+})
+
+test('SId portal login pages are classified as authentication pages', () => {
+  assert.equal(
+    htmlLooksLikeLogin('<div>用户名密码</div><form method="post"></form>', 'https://sidportal.buct.edu.cn/login?service=https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin'),
+    true,
+  )
 })
 
 test('JWGLXT homepage reads the active term from hidden fields', () => {

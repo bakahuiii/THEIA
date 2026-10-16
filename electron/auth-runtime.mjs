@@ -140,15 +140,47 @@ export function createAuthRuntime({
         }
         return ''
       }
-      const flowKey = String(owner.flowKey || window.flowKey || readCookieFlowKey()).trim()
+      const readElementText = (root, id) => {
+        try { return String(root?.document?.getElementById(id)?.textContent || '').trim() } catch { return '' }
+      }
+      // The SId portal publishes the flow key in a hidden page marker before
+      // its dynamic login component has initialized. Keep the old global and
+      // COOKIE_INFO paths, but use the marker as an additional source.
+      const flowKey = String(
+        owner.flowKey
+          || window.flowKey
+          || readCookieFlowKey()
+          || readElementText(owner, 'login-page-flowkey')
+          || readElementText(window, 'login-page-flowkey'),
+      ).trim()
       const publicKey = String(owner.publicKey || window.publicKey || '').trim()
       const captcha = String(owner.captcha || window.captcha || '').trim()
       const mfa = String(owner.mfa || window.mfa || '').trim()
+      const clickPasswordLoginChoice = () => {
+        const visible = (element) => {
+          const view = element.ownerDocument.defaultView
+          const style = view.getComputedStyle(element)
+          return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
+        }
+        const choices = [...document.querySelectorAll('button, a, [role="button"], [data-login-type], [title], [aria-label]')]
+        const choice = choices.find((element) => visible(element) && /用户名密码|账号密码|密码登录|UsernamePassword|password/i.test([
+          element.textContent,
+          element.getAttribute('title'),
+          element.getAttribute('aria-label'),
+          element.getAttribute('data-login-type'),
+          element.className,
+        ].filter(Boolean).join(' ')))
+        if (!choice) return false
+        choice.click()
+        return true
+      }
+      const passwordChoiceClicked = clickPasswordLoginChoice()
       const state = {
         flowKeyReady: Boolean(flowKey),
         publicKeyReady: /^[A-Za-z0-9+/=]{40,}$/.test(publicKey),
         captcha: captcha || null,
         mfa: mfa || null,
+        passwordChoiceClicked,
       }
       if (!state.flowKeyReady || !state.publicKeyReady) {
         return { submitted: false, reason: 'authentication-material-pending', ...state, inputs: [] }
@@ -226,6 +258,7 @@ export function createAuthRuntime({
           additionalVerification: result?.captcha || null,
           mfa: result?.mfa || null,
           verificationInputPresent: result?.verificationInputPresent === true,
+          passwordChoiceClicked: result?.passwordChoiceClicked === true,
           usernameField: result?.usernameField,
           usernameFilled: result?.usernameFilled,
           inputs: visibleInputs,

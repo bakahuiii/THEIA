@@ -121,7 +121,7 @@ export function createFitnessRuntime({
   }
 
   function isFitnessLoginPage(page) {
-    return /experimental-auth-endpoint|统一身份认证|normal\/login|cas\/login/i.test(`${page?.url || ''}\n${page?.text || ''}`)
+    return /(?:experimental-auth-endpoint|portal|sidportal)\.buct\.edu\.cn|统一身份认证|normal\/login|cas\/login/i.test(`${page?.url || ''}\n${page?.text || ''}`)
   }
 
   async function fitnessSessionReady() {
