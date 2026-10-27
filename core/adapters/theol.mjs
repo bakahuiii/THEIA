@@ -21,7 +21,7 @@ const PERSONAL = new URL('personal.do', BASE).toString()
 const COURSE_LIST = new URL('lesson/blen.student.lesson.list.jsp', BASE).toString()
 const WELCOME = new URL('welcomepage/student/index.jsp', BASE).toString()
 const MOBILE_UNDONE_TASKS = 'http://course.buct.edu.cn/mobile/stuUnDoTaskList.do'
-const PARSER_VERSION = 'theol-adapter/7'
+const PARSER_VERSION = 'theol-adapter/8'
 const TASK_LIST_PAGE_LIMIT = 20
 const COURSE_IDENTITY_PARAMETERS = new Set(['courseid', 'lid', 'cateid'])
 
@@ -68,11 +68,6 @@ function taskListCourseIdentityMatches(result, course) {
   // task-context evidence here; ordinary href/src values are not.
   $('form[action]').each((_index, node) => {
     addUrlCourseIdentities(identities, $(node).attr('action'), finalUrl)
-  })
-  $('script, [onclick]').each((_index, node) => {
-    const source = `${$(node).html() || ''} ${$(node).attr('onclick') || ''}`
-    const pattern = /["']?(?:courseId|lid|cateId)["']?\s*[:=]\s*["']?(\d+)/gi
-    for (const match of source.matchAll(pattern)) identities.add(match[1])
   })
 
   return identities.size === 0 || [...identities].every((identity) => identity === expected)
@@ -137,11 +132,27 @@ function taskListLinks(links, courseId) {
   const named = candidates.filter((item) => /(?:课程作业|作业|任务|在线测试|测试|hwtask|test|quiz|exam)/i.test(`${item?.title || ''} ${item?.url || ''}`))
   const selected = []
   const seenUrls = new Set()
+  const id = encodeURIComponent(String(courseId || ''))
+  const fallback = [
+    { title: '\u8bfe\u7a0b\u4f5c\u4e1a', url: new URL(`common/hw/student/hwtask.jsp?lid=${id}`, BASE).toString() },
+    { title: '\u5728\u7ebf\u6d4b\u8bd5', url: new URL(`common/question/test/student/list.jsp?cateId=${id}`, BASE).toString() },
+  ]
   const append = (item) => {
-    const url = String(item?.url || '')
+    let normalized = item
+    try {
+      const target = new URL(String(item?.url || ''), BASE)
+      if (/\/course_column_preview_transfer\.jsp$/iu.test(target.pathname)) {
+        const kind = taskListLinkKind(item)
+        const fallbackUrl = kind === 'online-test' ? fallback[1].url : kind === 'assignment' ? fallback[0].url : null
+        if (fallbackUrl) normalized = { ...item, url: fallbackUrl }
+      }
+    } catch {
+      // Invalid course links are ignored by the existing URL validation path.
+    }
+    const url = String(normalized?.url || '')
     if (!url || seenUrls.has(url)) return
     seenUrls.add(url)
-    selected.push(item)
+    selected.push(normalized)
   }
 
   direct.forEach(append)
@@ -154,11 +165,6 @@ function taskListLinks(links, courseId) {
     append(item)
   }
 
-  const id = encodeURIComponent(String(courseId || ''))
-  const fallback = [
-    { title: '\u8bfe\u7a0b\u4f5c\u4e1a', url: new URL(`common/hw/student/hwtask.jsp?lid=${id}`, BASE).toString() },
-    { title: '\u5728\u7ebf\u6d4b\u8bd5', url: new URL(`common/question/test/student/list.jsp?cateId=${id}`, BASE).toString() },
-  ]
   const selectedKinds = new Set(selected.map(taskListLinkKind).filter(Boolean))
   if (!selected.length) return fallback
   // A course page commonly exposes the homework list directly while hiding
@@ -461,10 +467,17 @@ export class TheolAdapter {
     this.archiveStore = archiveStore
   }
 
+  page(url, options = {}) {
+    let route = ''
+    try { route = new URL(url).pathname } catch { /* invalid URLs are rejected by SessionClient */ }
+    const transport = /\/course_column_preview_transfer\.jsp$/iu.test(route) ? 'rendered' : 'direct'
+    return this.client.page(url, { ...options, transport })
+  }
+
   async status() {
     const checkedAt = new Date().toISOString()
     try {
-      const result = await this.client.page(PERSONAL, { source: '北化在线THEOL' })
+      const result = await this.page(PERSONAL, { source: '北化在线THEOL' })
       const parsed = parseTheolHome(result.text, result.url)
       if (!parsed.loggedIn) throw new AuthRequiredError('北化在线THEOL', result.url)
       return { connected: true, checkedAt, url: result.url }
@@ -482,7 +495,7 @@ export class TheolAdapter {
     const wantsCourseDetails = requested?.has('course-details') === true
     const capturedAt = new Date().toISOString()
     const errors = []
-    let homeResult = await this.client.page(PERSONAL, { source: '北化在线THEOL' })
+    let homeResult = await this.page(PERSONAL, { source: '北化在线THEOL' })
     let home = parseTheolHome(homeResult.text, homeResult.url)
     if (!home.loggedIn) throw new AuthRequiredError('北化在线THEOL', homeResult.url)
     const needsCourses = wants('courses') || wantsCourseDetails
@@ -490,7 +503,7 @@ export class TheolAdapter {
       for (const [index, discoveryUrl] of [COURSE_LIST, WELCOME].entries()) {
         if (home.courses.length) break
         try {
-          const discoveryResult = await this.client.page(discoveryUrl, { source: index === 0 ? '北化在线THEOL 课程列表' : '北化在线THEOL 课程页兜底' })
+          const discoveryResult = await this.page(discoveryUrl, { source: index === 0 ? '北化在线THEOL 课程列表' : '北化在线THEOL 课程页兜底' })
           const discovered = parseTheolHome(discoveryResult.text, discoveryResult.url)
           home = {
             ...home,
@@ -580,7 +593,7 @@ export class TheolAdapter {
     for (const listedCourse of listedCourses) {
       if (!shouldContinue()) return { aborted: true, courses: detailed, capturedAt, errors }
       try {
-        const result = await this.client.page(listedCourse.sourceUrl, { source: `Course details ${listedCourse.title}`, signal })
+        const result = await this.page(listedCourse.sourceUrl, { source: `Course details ${listedCourse.title}`, signal })
         if (!courseIdentityMatches(result, listedCourse)) throw new CourseContextMismatchError('THEOL returned a different course context')
         let parsed = parseTheolCourse(result.text, { course: listedCourse, sourceUrl: result.url, capturedAt })
         // Syllabus/calendar/basic-info pages are small, stable, and useful in
@@ -626,7 +639,7 @@ export class TheolAdapter {
     const resourceLink = links.find((item) => /(?:courseResource_stu|common\/script\/courseResource)\.jsp/i.test(item.url))
       || links.find((item) => /buildless\/colUrlStuView\.do/i.test(item.url))
       || { url: new URL(`homepage/course/courseResource_stu.jsp?folderid=0&lid=${encodeURIComponent(course.id)}`, BASE).toString(), title: '课程资源' }
-    const entry = await this.client.page(resourceLink.url, { source: `Course resources ${course.title}`, signal })
+    const entry = await this.page(resourceLink.url, { source: `Course resources ${course.title}`, signal })
     if (!courseIdentityMatches(entry, course)) {
       throw new CourseContextMismatchError('THEOL returned a different course resource context')
     }
@@ -652,7 +665,7 @@ export class TheolAdapter {
     }
     const firstListUrl = frameTarget(entry.text, entry.url)
     if (firstListUrl) {
-      const list = await this.client.page(firstListUrl, { source: `Course resources ${course.title}`, signal })
+      const list = await this.page(firstListUrl, { source: `Course resources ${course.title}`, signal })
       if (!courseIdentityMatches(list, course)) throw new CourseContextMismatchError('THEOL returned a different course resource context')
       addParsed(parseTheolCourseResources(list.text, { courseId: course.id, sourceUrl: list.url, capturedAt }))
     } else {
@@ -664,7 +677,7 @@ export class TheolAdapter {
       const folderUrl = folders[index]
       try {
         visitedFolders.push(folderUrl)
-        const folderResult = await this.client.page(folderUrl, { source: `Course resources ${course.title}`, signal })
+        const folderResult = await this.page(folderUrl, { source: `Course resources ${course.title}`, signal })
         if (!courseIdentityMatches(folderResult, course)) throw new CourseContextMismatchError('THEOL returned a different course resource context')
         addParsed(parseTheolCourseResources(folderResult.text, { courseId: course.id, sourceUrl: folderResult.url, capturedAt }))
       } catch (error) {
@@ -749,7 +762,7 @@ export class TheolAdapter {
       }
       try {
         let courseComplete = true
-        const courseResult = await this.client.page(listedCourse.sourceUrl, { source: `Course task ${listedCourse.title}`, signal })
+        const courseResult = await this.page(listedCourse.sourceUrl, { source: `Course task ${listedCourse.title}`, signal })
         if (!shouldContinue()) {
           timingStatus = 'partial'
           return { aborted: true, capturedAt, errors, courseTimings }
@@ -780,7 +793,7 @@ export class TheolAdapter {
             if (visitedTaskListUrls.has(nextTaskListUrl)) break
             visitedTaskListUrls.add(nextTaskListUrl)
             try {
-              const taskResult = await this.client.page(nextTaskListUrl, { source: `Task list ${listedCourse.title}`, signal })
+              const taskResult = await this.page(nextTaskListUrl, { source: `Task list ${listedCourse.title}`, signal })
               if (!taskListCourseIdentityMatches(taskResult, listedCourse)) {
                 throw new CourseContextMismatchError('THEOL returned a different course task context')
               }
@@ -891,7 +904,7 @@ export class TheolAdapter {
       const archived = []
       for (const assignment of currentAssignments) {
         try {
-          const page = await this.client.page(assignment.sourceUrl, {
+          const page = await this.page(assignment.sourceUrl, {
             source: `Task detail ${assignment.title}`,
             signal,
           })

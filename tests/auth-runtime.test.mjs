@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { createAuthRuntime } from '../electron/auth-runtime.mjs'
 
 function deferred() {
@@ -163,4 +164,96 @@ test('THEOL read recovery clears a stale verification and waits for the login ac
   }])
   assert.deepEqual(freshStatusOptions, [undefined, undefined])
   assert.deepEqual(invalidatedSources, ['theol', 'theol'])
+})
+
+test('background authentication becomes visible after its bounded silent attempt', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  class FakeWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.visible = false
+      this.destroyed = false
+      this.webContents = new EventEmitter()
+      this.webContents.id = 1
+      this.webContents.mainFrame = { framesInSubtree: [] }
+    }
+
+    isDestroyed() { return this.destroyed }
+    show() { this.visible = true }
+    focus() {}
+    close() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.emit('closed')
+    }
+  }
+
+  for (const background of [false, true]) {
+    const authActors = new Map()
+    const windows = []
+    const diagnostics = []
+    const runtime = createAuthRuntime({
+      BrowserWindow: class extends FakeWindow {
+        constructor(options) {
+          super(options)
+          windows.push(this)
+        }
+      },
+      authActorManager: {
+        isCurrent: (current, window) => authActors.get(current.source) === current
+          && (!window || (current.window === window && !window.isDestroyed())),
+      },
+      authActors,
+      authPendingSources: new Set(['jwglxt']),
+      authRecovery: { jwglxt: { failures: 0, lastAt: 0 }, theol: { failures: 0, lastAt: 0 } },
+      authSources: ['jwglxt', 'theol'],
+      silentAuthSyncDomains: {},
+      credentialAttempts: new Map(),
+      pendingSourceOpens: [],
+      verifiedSessions: {},
+      getAuthEpoch: () => 1,
+      getSyncService: () => ({ jwglxt: { status: async () => ({ connected: false }) } }),
+      verifiedStatus: async () => null,
+      loginTargetDetails: () => ({ title: '教务系统', url: 'https://jwglxt.buct.edu.cn/jwglxt/xtgl/index_initMenu.html' }),
+      sourceWindowOptions: (options) => options,
+      guardSourceWindow: () => {},
+      loadSourceWindowUrl: async (window) => { queueMicrotask(() => window.emit('ready-to-show')) },
+      closeWindowAndWait: async (window) => window.close(),
+      diagnosticUrl: (value) => String(value || ''),
+      diagnosticError: (error) => String(error?.message || error),
+      writeDiagnostic: (event) => diagnostics.push(event),
+    })
+    let resolveClosed
+    const authActor = {
+      source: 'jwglxt',
+      background,
+      epoch: 1,
+      invalidated: false,
+      credentialTimers: new Set(),
+      closed: new Promise((resolve) => { resolveClosed = resolve }),
+      resolveOpened: () => {},
+      resolveClosed: () => resolveClosed(),
+    }
+    authActors.set(authActor.source, authActor)
+
+    const running = runtime.runAuthActor(authActor)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(windows.length, 1)
+    assert.equal(windows[0].options.show, false)
+    assert.equal(windows[0].visible, !background)
+
+    if (background) {
+      context.mock.timers.tick(20_000)
+      assert.equal(windows[0].visible, true)
+      assert.equal(diagnostics.includes('auth.window_background_fallback_shown'), true)
+    }
+
+    context.mock.timers.tick(180_000)
+    assert.equal(windows[0].destroyed, false)
+
+    windows[0].close()
+    await running
+    runtime.clearAuthActorTimers(authActor)
+  }
 })

@@ -22,6 +22,36 @@ test('THEOL probes the authenticated personal homepage instead of the public ind
   assert.equal(requested[0], 'https://course.buct.edu.cn/meol/personal.do')
   assert.equal(THEOL_URLS.personal, requested[0])
 })
+
+test('THEOL server-rendered pages request the direct authenticated-session transport', async () => {
+  let transport = null
+  const adapter = new TheolAdapter({
+    async page(url, options) {
+      transport = options?.transport
+      return {
+        url,
+        text: '<span>退出</span><a href="/meol/homepage/course/course_index.jsp?courseId=101">Course One</a>',
+      }
+    },
+  })
+
+  const status = await adapter.status()
+  assert.equal(status.connected, true)
+  assert.equal(transport, 'direct')
+})
+
+test('THEOL course-column transfer pages keep rendered navigation to resolve their context', async () => {
+  let transport = null
+  const adapter = new TheolAdapter({
+    async page(url, options) {
+      transport = options?.transport
+      return { url, text: '<html><body>task list</body></html>' }
+    },
+  })
+
+  await adapter.page('https://course.buct.edu.cn/meol/jpk/course/course_column_preview_transfer.jsp?columnId=2')
+  assert.equal(transport, 'rendered')
+})
 test('THEOL fast sync returns home courses and notices without claiming assignments', async () => {
   const home = '<a href="/meol/homepage/course/course_index.jsp?courseId=101">Course One</a><a href="/meol/notice/view.jsp?id=notice-1">通知</a>'
   const requested = []
@@ -263,6 +293,93 @@ test('THEOL assignment sync keeps each course and task list strictly serial', as
   assert.ok(result.source.courseTimings.every((item) => Number.isInteger(item.elapsedMs) && item.elapsedMs >= 0))
 })
 
+test('THEOL task-column transfer links use the course-scoped task lists directly', async () => {
+  const course = {
+    id: '101', title: 'Course One', source: 'theol',
+    sourceUrl: 'https://course.buct.edu.cn/meol/homepage/course/course_index.jsp?courseId=101',
+  }
+  const requested = []
+  const adapter = new TheolAdapter({
+    async page(url) {
+      requested.push(url)
+      if (url === course.sourceUrl) {
+        return {
+          url,
+          text: '<a href="/meol/course_column_preview_transfer.jsp?columnId=11">课程作业</a><a href="/meol/course_column_preview_transfer.jsp?columnId=12">在线测试</a>',
+        }
+      }
+      if (url.includes('/hwtask.jsp')) {
+        return {
+          url,
+          text: '<input name="lid" value="101"><table><tr><td><a href="hwtask.view.jsp?hwtid=9101">作业任务</a></td><td>2099-08-20 23:59</td><td>未提交</td></tr></table>',
+        }
+      }
+      return {
+        url,
+        text: '<input name="cateId" value="101"><table><tr><td>在线测验</td><td>2026-10-01 08:00</td><td>2099-08-20 23:59</td><td><a href="stu_qtest_pre.jsp?testId=9102">开始</a></td></tr></table>',
+      }
+    },
+  })
+
+  const result = await adapter.syncAssignments([course])
+
+  assert.deepEqual(requested, [
+    course.sourceUrl,
+    'https://course.buct.edu.cn/meol/common/hw/student/hwtask.jsp?lid=101',
+    'https://course.buct.edu.cn/meol/common/question/test/student/list.jsp?cateId=101',
+  ])
+  assert.deepEqual(result.assignments.map((item) => [item.kind, item.title]), [
+    ['assignment', '作业任务'],
+    ['online-test', '在线测验'],
+  ])
+  assert.deepEqual(result.successfulCourseIds, ['101'])
+  assert.deepEqual(result.failedCourseIds, [])
+  assert.equal(result.domainOutcomes.assignments.completeness, 'complete')
+})
+
+test('THEOL assignment scan completes an 11-course roster when task pages contain unrelated script identities', async () => {
+  const courses = Array.from({ length: 11 }, (_value, index) => {
+    const id = String(10_000 + index)
+    return {
+      id,
+      title: `Course ${index + 1}`,
+      source: 'theol',
+      sourceUrl: `https://course.buct.edu.cn/meol/homepage/course/course_index.jsp?courseId=${id}`,
+    }
+  })
+  const adapter = new TheolAdapter({
+    async page(url) {
+      const course = courses.find((item) => url === item.sourceUrl)
+      if (course) {
+        return {
+          url,
+          text: '<a href="/meol/course_column_preview_transfer.jsp?columnId=11">课程作业</a><a href="/meol/course_column_preview_transfer.jsp?columnId=12">在线测试</a>',
+        }
+      }
+      const parsed = new URL(url)
+      const courseId = parsed.searchParams.get('lid') || parsed.searchParams.get('cateId')
+      const unrelatedId = String(20_000 + Number(courseId) - 10_000)
+      if (parsed.pathname.endsWith('/hwtask.jsp')) {
+        return {
+          url,
+          text: `<script>const courseId=${unrelatedId}</script><input name="lid" value="${courseId}"><table><tr><td><a href="hwtask.view.jsp?hwtid=${courseId}">Homework ${courseId}</a></td><td>2099-08-20 23:59</td><td>未提交</td></tr></table>`,
+        }
+      }
+      return {
+        url,
+        text: `<script>const courseId=${unrelatedId}</script><input name="cateId" value="${courseId}"><table><tr><td>Quiz ${courseId}</td><td>2026-10-01 08:00</td><td>2099-08-20 23:59</td><td><a href="stu_qtest_pre.jsp?testId=${courseId}">开始</a></td></tr></table>`,
+      }
+    },
+  })
+
+  const result = await adapter.syncAssignments(courses)
+
+  assert.equal(result.assignments.length, 22)
+  assert.deepEqual(result.successfulCourseIds, courses.map((course) => course.id))
+  assert.deepEqual(result.failedCourseIds, [])
+  assert.equal(result.domainOutcomes.assignments.completeness, 'complete')
+  assert.ok(result.assignments.every((item) => courses.some((course) => course.id === item.courseId)))
+})
 
 test('THEOL assignment sync keeps a named online-test link when homework is also direct', async () => {
   const course = { id: '101', title: 'Course', source: 'theol', sourceUrl: 'https://course.buct.edu.cn/meol/homepage/course/course_index.jsp?courseId=101' }
@@ -640,11 +757,11 @@ test('THEOL task-list identity ignores unrelated course navigation links', async
         return { url, text: '<script>const courseId=101</script><a href="/meol/common/hw/student/hwtask.jsp">课程作业</a>' }
       }
       if (url.includes('/question/test/student/list.jsp')) {
-        return { url, text: '<a href="/meol/homepage/course/course_index.jsp?courseId=202">另一门课程</a><table></table>' }
+        return { url, text: '<script>const courseId=202</script><a href="/meol/homepage/course/course_index.jsp?courseId=202">另一门课程</a><table></table>' }
       }
       return {
         url,
-        text: '<a href="/meol/homepage/course/course_index.jsp?courseId=202">另一门课程</a><table><tr><td><a href="hwtask.view.jsp?hwtid=9003">当前作业</a></td><td>2099-08-20 23:59</td><td>未提交</td></tr></table>',
+        text: '<script>const courseId=202</script><a href="/meol/homepage/course/course_index.jsp?courseId=202">另一门课程</a><table><tr><td><a href="hwtask.view.jsp?hwtid=9003">当前作业</a></td><td>2099-08-20 23:59</td><td>未提交</td></tr></table>',
       }
     },
   })

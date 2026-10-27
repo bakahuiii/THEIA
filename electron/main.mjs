@@ -35,6 +35,7 @@ import { mainRendererCsp } from './renderer-security.mjs'
 import { CALENDAR_ASSET_PROTOCOL, academicPlanAssetBaseUrl, calendarAssetUrl, parseCalendarAssetUrl } from './calendar-asset-protocol.mjs'
 import { advisorAcademicWhatIfFromStore, advisorCourseDecisionsFromStore, advisorOverviewFromStore } from './advisor-overview-service.mjs'
 import { createPriorityJobQueue } from './priority-job-queue.mjs'
+import { installTheolRateLimitDialogHandler } from './source-dialog-runtime.mjs'
 import { BACKGROUND_PROTOCOL, createAppearanceService } from './appearance-service.mjs'
 import { createAuthActorManager } from './auth-actor-manager.mjs'
 import { createAuthRuntime } from './auth-runtime.mjs'
@@ -756,6 +757,14 @@ function guardSourceWindow(window, {
   sourceWindows.add(window)
   window.hide?.()
   if (source) window.__theiaSource = source
+  if (source === 'theol') {
+    installTheolRateLimitDialogHandler(window.webContents, {
+      sourceFromUrl,
+      diagnosticUrl,
+      writeDiagnostic,
+      diagnosticError,
+    })
+  }
   if (upgradeTyglRedirects) window.__theiaUpgradeTyglRedirects = true
   if (theolActor) {
     window.__theiaTheolInteractiveActor = theolActor

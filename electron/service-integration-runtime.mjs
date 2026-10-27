@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { startCourseWorkQueue } from './course-work-queue-runtime.mjs'
 import { createLocalApiHandlers } from './local-api-handlers.mjs'
 import { registerRuntimeIpc } from './runtime-ipc.mjs'
-import { configureCosUpdateProvider, configureGithubUpdateProvider, createGithubUpdateRuntime } from './github-update-runtime.mjs'
+import { configureGithubUpdateProvider, createGithubUpdateRuntime } from './github-update-runtime.mjs'
 import updater from 'electron-updater'
 import { THEOL_ATTACHMENT_MAX_BYTES } from '../core/theol-attachment-store.mjs'
 import { startLocalApi } from '../core/local-api.mjs'
@@ -203,7 +203,7 @@ export async function initializeServiceIntegration({
   void irisCompanion.start().catch((error) => writeDiagnostic('iris.start_failed', { error: diagnosticError(error) }))
 
   const updateEnabled = app.isPackaged && process.env.THEIA_DISABLE_AUTO_UPDATE !== '1'
-  if (updateEnabled) configureCosUpdateProvider(autoUpdater)
+  if (updateEnabled) configureGithubUpdateProvider(autoUpdater)
   let skippedUpdateVersion = updateEnabled ? await loadSkippedUpdateVersion(dataRoot) : null
   const updateRuntime = createGithubUpdateRuntime({
     autoUpdater,
@@ -211,7 +211,6 @@ export async function initializeServiceIntegration({
     enabled: updateEnabled,
     platform: process.platform,
     getSkippedVersion: () => skippedUpdateVersion,
-    fallbackUpdateProvider: updateEnabled ? () => configureGithubUpdateProvider(autoUpdater) : null,
     setSkippedVersion: async (version) => {
       skippedUpdateVersion = String(version || '').trim() || null
       await writeFile(

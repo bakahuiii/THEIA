@@ -58,6 +58,8 @@ export const SYNC_DATA_GROUPS: Array<{
 
 export const SYNC_ERROR_LABELS: Record<string, string> = {
   auth_required: "需要重新登录",
+  eratelimit: "THEOL 或校园来源繁忙，已暂停后续请求",
+  esourcebusy: "校园服务暂不可用，已暂停后续请求",
   requirement_tree_missing: "培养方案树缺失",
   requirement_tree_inferred: "已恢复培养方案结构，层级来自页面顺序推断",
   partial_requirement_details: "培养方案节点明细仅部分获取成功",

@@ -34,7 +34,7 @@ function failureSignature(error) {
 
 export function isRateLimitFailure(error) {
   const text = error instanceof Error ? `${error.message} ${error.code || ""}` : String(error ?? "");
-  return /(?:访问|请求|操作)(?:过于|太过|过度)?频繁|请不要频繁|稍后再试|rate[-_ ]?limit|\b429\b|eratlimit/i.test(text);
+  return /(?:访问|请求|操作)(?:过于|太过|过度)?频繁|请不要频繁|(?:系统|服务器|服务|请求)(?:暂时)?繁忙|服务(?:暂时)?不可用|稍后再试|temporarily unavailable|server busy|service unavailable|rate[-_ ]?limit|\b429\b|eratlimit|esourcebusy/i.test(text);
 }
 
 const SYNC_RENDERER_START_GRACE_MS = 5_000;

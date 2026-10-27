@@ -157,10 +157,12 @@ export async function initializeServiceFoundation({
     pageLoader: smokeFile ? null : loadSchoolPage,
     formLoader: smokeFile ? null : submitSchoolForm,
     onDiagnostic: onClientDiagnostic,
-    // THEOL is sensitive to rapid sequential page loads. Background scans
-    // already serialize through the hidden browser; this adds a small guard
-    // for direct/mobile fallback requests sharing the same session.
-    minRequestIntervalMs: 800,
+    // THEOL is sensitive to sequential page loads. Background scans already
+    // serialize through the hidden browser; this also paces fallback requests
+    // and keeps host-level backoff long enough to honor server overload windows.
+    minRequestIntervalMs: 1_500,
+    rateLimitCooldownMs: 5 * 60_000,
+    maxRateLimitCooldownMs: 60 * 60_000,
   })
   const academicSessionClient = new SessionClient(schoolSession, {
     pageLoader: smokeFile ? null : loadSchoolPage,

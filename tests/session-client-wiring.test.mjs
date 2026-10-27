@@ -41,6 +41,7 @@ test('JWGLXT uses the rendered school page queue while sharing its browser cooki
     foundationSource,
     /(?:const )?sessionClient = new SessionClient\(schoolSession, \{\s*pageLoader: smokeFile \? null : loadSchoolPage,\s*formLoader: smokeFile \? null : submitSchoolForm,/s,
   )
+  assert.match(foundationSource, /minRequestIntervalMs: 1_500,[\s\S]*?rateLimitCooldownMs: 5 \* 60_000,[\s\S]*?maxRateLimitCooldownMs: 60 \* 60_000/s)
   assert.match(mainSource, /getSessionClient: \(\) => sessionClient,\s*getAcademicSessionClient: \(\) => academicSessionClient,/s)
   const sourceStatus = sourceBetween('  function sourceStatus(source) {', '\n\n  function freshSourceStatus(source) {', authStatusSource)
   assert.match(sourceStatus, /const epoch = getAuthEpoch\(\)/)
@@ -114,7 +115,7 @@ test('manual THEOL windows share one exclusive interactive actor for the full wi
   assert.match(sourceActionsRuntimeSource, /if \(source === 'theol'\) return openTheolInteractiveWindow\(url, title\)/)
 })
 
-test('campus source windows and campus popups stay headless and close on shutdown', () => {
+test('campus source windows stay hidden while user-requested authentication is visible', () => {
   const sourceOptions = sourceBetween('function sourceWindowOptions(', '\n\nasync function createMailBrowserWindow(', mainSource)
   const guardWindow = sourceBetween('function guardSourceWindow(', '\n\nconst theolInteractionRuntime', mainSource)
   const shutdown = sourceBetween('async function shutdownServices()', '\n\nprocess.on(', mainSource)
@@ -123,11 +124,13 @@ test('campus source windows and campus popups stay headless and close on shutdow
   assert.match(guardWindow, /source\.popup_blocked[\s\S]*?reason: 'campus_source_windows_disabled'/)
   assert.doesNotMatch(guardWindow, /action: 'allow'/)
   assert.match(windowRuntimeSource, /isPermittedSourceUrl\(url\)[\s\S]*?renderer\.campus_popup_blocked[\s\S]*?action: 'deny'/s)
-  assert.doesNotMatch(authRuntimeSource, /window\.show\(\)|window\.focus\(\)/)
+  assert.match(authRuntimeSource, /window\.once\('ready-to-show'[\s\S]*?if \(actor\.background \|\| !isCurrentAuthActor\(actor, window\)\) return\s*window\.show\(\)\s*window\.focus\(\)/s)
   assert.doesNotMatch(authManagerSource, /current\.window\.show|current\.window\.focus/)
   assert.doesNotMatch(sourceActionsRuntimeSource, /window\.show\(\)|window\.focus\(\)/)
   assert.doesNotMatch(theolInteractionRuntimeSource, /window\.show\(\)|window\.focus\(\)/)
-  assert.match(authRuntimeSource, /auth\.window_timeout_closed[\s\S]*?closeWindowAndWait\(window\)/s)
+  assert.match(authRuntimeSource, /AUTH_BACKGROUND_WINDOW_TIMEOUT_MS = 20_000/)
+  assert.match(authRuntimeSource, /if \(actor\.background\) \{[\s\S]*?setTimeout\([\s\S]*?actor\.background = false[\s\S]*?auth\.window_background_fallback_shown[\s\S]*?window\.show\(\)[\s\S]*?AUTH_BACKGROUND_WINDOW_TIMEOUT_MS\)/s)
+  assert.doesNotMatch(authRuntimeSource, /AUTH_INTERACTIVE_WINDOW_TIMEOUT_MS|auth\.window_timeout_closed|scheduleAuthWindowTimeout/)
   assert.match(mainSource, /async function closeAllSourceWindows\([\s\S]*?sourceWindows/s)
   assert.match(shutdown, /theolInteractionRuntime\.invalidateCurrent\('THEIA 正在退出'\)[\s\S]*?closeLiveCaptureActors\('THEIA 正在退出'\)[\s\S]*?closeAllSourceWindows\(\)/s)
   assert.match(windowRuntimeSource, /window\.on\('closed',[\s\S]*?onMainWindowClosed\(\)/s)

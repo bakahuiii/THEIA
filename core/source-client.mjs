@@ -1,5 +1,5 @@
 import iconv from 'iconv-lite'
-import { compactError, htmlLooksLikeLogin, htmlLooksLikeRateLimit } from './util.mjs'
+import { compactError, htmlLooksLikeLogin, htmlLooksLikeRateLimit, htmlLooksLikeSourceBusy } from './util.mjs'
 import { permittedSourceUrl } from './source-url-policy.mjs'
 
 const MAX_TEXT_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -7,6 +7,29 @@ export const MAX_ATTACHMENT_RESPONSE_BYTES = 32 * 1024 * 1024
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const MAX_REDIRECTS = 5
 const MAX_GET_RETRIES = 2
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000
+const MAX_RATE_LIMIT_COOLDOWN_MS = 15 * 60_000
+const OVERLOADED_STATUSES = new Set([502, 503, 504])
+
+function retryAfterDelay(headers, now) {
+  const raw = headers?.get?.('retry-after')
+    ?? headers?.['retry-after']
+    ?? headers?.['Retry-After']
+    ?? ''
+  const value = String(raw).trim()
+  if (!value) return 0
+  if (/^\d+(?:\.\d+)?$/.test(value)) return Math.max(0, Math.ceil(Number(value) * 1000))
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : 0
+}
+
+function isBackoffResponse(status, text = '') {
+  const numericStatus = Number(status)
+  return numericStatus === 429
+    || OVERLOADED_STATUSES.has(numericStatus)
+    || htmlLooksLikeRateLimit(text)
+    || htmlLooksLikeSourceBusy(text)
+}
 
 export class AuthRequiredError extends Error {
   constructor(source, url) {
@@ -26,7 +49,8 @@ export class SourceRequestError extends Error {
 }
 
 export function isSourceRateLimited(error) {
-  return error?.code === 'ERATELIMIT' || Number(error?.status) === 429
+  return ['ERATELIMIT', 'ESOURCEBUSY'].includes(error?.code)
+    || [429, ...OVERLOADED_STATUSES].includes(Number(error?.status))
 }
 
 function normalizeEncoding(value) {
@@ -172,7 +196,19 @@ async function limitedResponseBuffer(response, { maxBytes, source, url }) {
 }
 
 export class SessionClient {
-  constructor(session, { requestSession = session, timeoutMs = 25_000, pageLoader = null, formLoader = null, binaryLoader = null, onDiagnostic = null, redirectMode = null, minRequestIntervalMs = 0 } = {}) {
+  constructor(session, {
+    requestSession = session,
+    timeoutMs = 25_000,
+    pageLoader = null,
+    formLoader = null,
+    binaryLoader = null,
+    onDiagnostic = null,
+    redirectMode = null,
+    minRequestIntervalMs = 0,
+    rateLimitCooldownMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS,
+    maxRateLimitCooldownMs = MAX_RATE_LIMIT_COOLDOWN_MS,
+    now = () => Date.now(),
+  } = {}) {
     this.cookieSession = session
     this.requestSession = requestSession
     this.timeoutMs = timeoutMs
@@ -182,6 +218,10 @@ export class SessionClient {
     this.onDiagnostic = typeof onDiagnostic === 'function' ? onDiagnostic : null
     this.redirectMode = ['follow', 'manual', 'error'].includes(redirectMode) ? redirectMode : null
     this.minRequestIntervalMs = Math.max(0, Number(minRequestIntervalMs) || 0)
+    this.rateLimitCooldownMs = Math.max(1, Number(rateLimitCooldownMs) || DEFAULT_RATE_LIMIT_COOLDOWN_MS)
+    this.maxRateLimitCooldownMs = Math.max(this.rateLimitCooldownMs, Number(maxRateLimitCooldownMs) || MAX_RATE_LIMIT_COOLDOWN_MS)
+    this.now = typeof now === 'function' ? now : () => Date.now()
+    this.rateLimitBlocks = new Map()
     this.nextRequestAt = 0
     this.requestGate = Promise.resolve()
   }
@@ -190,7 +230,62 @@ export class SessionClient {
     try { void this.onDiagnostic?.(event, fields) } catch { /* diagnostics must never affect requests */ }
   }
 
-  async waitForRequestSlot(signal = null) {
+  rateLimitHost(rawUrl) {
+    try { return new URL(permittedSourceUrl(rawUrl)).host.toLowerCase() } catch { return null }
+  }
+
+  assertRateLimitClear(rawUrl, source = 'school') {
+    const host = this.rateLimitHost(rawUrl)
+    const block = host ? this.rateLimitBlocks.get(host) : null
+    if (!block) return
+    const retryAfterMs = Math.max(0, block.until - this.now())
+    if (!retryAfterMs) {
+      this.rateLimitBlocks.set(host, { ...block, until: 0 })
+      return
+    }
+    this.diagnostic('source.rate_limit_cooldown', { source, host, retryAfterMs })
+    throw new SourceRequestError(`${source} 请求已暂停，请 ${Math.ceil(retryAfterMs / 1000)} 秒后重试`, {
+      source,
+      url: rawUrl,
+      code: 'ERATELIMIT',
+      retryAfterMs,
+    })
+  }
+
+  noteRateLimit(rawUrl, source, headers = null) {
+    const host = this.rateLimitHost(rawUrl)
+    const previous = host ? this.rateLimitBlocks.get(host) : null
+    const attempts = (previous?.attempts || 0) + 1
+    const exponentialDelay = Math.min(
+      this.maxRateLimitCooldownMs,
+      this.rateLimitCooldownMs * (2 ** Math.min(attempts - 1, 10)),
+    )
+    const serverDelay = retryAfterDelay(headers, this.now())
+    const retryAfterMs = serverDelay > 0 ? Math.max(exponentialDelay, serverDelay) : exponentialDelay
+    if (host) this.rateLimitBlocks.set(host, { attempts, until: this.now() + retryAfterMs })
+    this.diagnostic('source.rate_limit_cooldown_started', { source, host, attempts, retryAfterMs })
+    return retryAfterMs
+  }
+
+  createBackoffError({ source, url, status = null, headers = null, text = '' }) {
+    const explicitLimit = Number(status) === 429 || htmlLooksLikeRateLimit(text)
+    const code = explicitLimit ? 'ERATELIMIT' : 'ESOURCEBUSY'
+    const retryAfterMs = this.noteRateLimit(url, source, headers)
+    return new SourceRequestError(
+      explicitLimit ? `${source} 访问过于频繁，已暂停请求` : `${source} 服务繁忙，已暂停请求`,
+      { source, status: Number(status) || null, url, code, retryAfterMs },
+    )
+  }
+
+  clearRateLimit(rawUrl) {
+    const host = this.rateLimitHost(rawUrl)
+    const block = host ? this.rateLimitBlocks.get(host) : null
+    if (!block || block.until > this.now()) return
+    this.rateLimitBlocks.delete(host)
+  }
+
+  async waitForRequestSlot(signal = null, { url = null, source = 'school' } = {}) {
+    if (url) this.assertRateLimitClear(url, source)
     if (!this.minRequestIntervalMs) return
     const queued = this.requestGate.catch(() => {}).then(async () => {
       const delayMs = Math.max(0, this.nextRequestAt - Date.now())
@@ -214,6 +309,7 @@ export class SessionClient {
           else signal?.addEventListener?.('abort', cancel, { once: true })
         })
       }
+      if (url) this.assertRateLimitClear(url, source)
       this.nextRequestAt = Date.now() + this.minRequestIntervalMs
     })
     this.requestGate = queued.catch(() => {})
@@ -291,7 +387,7 @@ export class SessionClient {
   }
 
   async requestOnce(url, init = {}, { source = 'school', allowLogin = false, signal = null } = {}) {
-    await this.waitForRequestSlot(signal)
+    await this.waitForRequestSlot(signal, { url, source })
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
@@ -311,15 +407,14 @@ export class SessionClient {
         url: finalUrl,
       })
       const text = decodeResponse(buffer, response.headers.get('content-type') || '')
-      if (response.status === 429 || htmlLooksLikeRateLimit(text)) {
-        throw new SourceRequestError(`${source} 访问过于频繁，请稍后再试`, {
-          source, status: response.status, url: finalUrl, code: 'ERATELIMIT',
-        })
+      if (isBackoffResponse(response.status, text)) {
+        throw this.createBackoffError({ source, url: finalUrl, status: response.status, headers: response.headers, text })
       }
       if (!response.ok) {
         throw new SourceRequestError(`${source} 请求失败 (${response.status})`, { source, status: response.status, url: finalUrl })
       }
       if (!allowLogin && htmlLooksLikeLogin(text, finalUrl)) throw new AuthRequiredError(source, finalUrl)
+      this.clearRateLimit(finalUrl)
       this.diagnostic('source.request_finished', { source, method: init.method || 'GET', url: finalUrl, status: response.status, bytes: buffer.length, elapsedMs: Date.now() - startedAt })
       return { response, text, url: finalUrl, headers: response.headers }
     } catch (error) {
@@ -347,6 +442,7 @@ export class SessionClient {
       try {
         return await this.requestOnce(url, init, options)
       } catch (error) {
+        if (isSourceRateLimited(error)) throw error
         const status = Number(error?.status)
         const transientStatus = [408, 425].includes(status) || status >= 500
         const errorText = compactError(error)
@@ -413,7 +509,7 @@ export class SessionClient {
     const requestInit = { method: requestMethod, headers: requestHeaders }
     if (body !== undefined) requestInit.body = body
     if (this.binaryLoader && !isHttpUrl(url)) {
-      await this.waitForRequestSlot(signal)
+      await this.waitForRequestSlot(signal, { url, source })
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), this.timeoutMs)
       try {
@@ -435,10 +531,15 @@ export class SessionClient {
           })
         }
         const finalUrl = permittedSourceUrl(result?.url || target)
+        const text = typeof result?.text === 'string' ? result.text : ''
+        if (isBackoffResponse(result?.status, text)) {
+          throw this.createBackoffError({ source, url: finalUrl, status: result?.status, headers: result?.headers, text })
+        }
         if (result?.status && (result.status < 200 || result.status >= 300)) {
           throw new SourceRequestError(`${source} 请求失败 (${result.status})`, { source, status: result.status, url: finalUrl })
         }
         if (result?.text && htmlLooksLikeLogin(result.text, finalUrl)) throw new AuthRequiredError(source, finalUrl)
+        this.clearRateLimit(finalUrl)
         return { ...result, buffer, url: finalUrl }
       } catch (error) {
         if (error?.name === 'AbortError') throw new SourceRequestError(`${source} 请求超时`, { source, url, code: 'ETIMEDOUT' })
@@ -454,18 +555,18 @@ export class SessionClient {
     if (signal?.aborted) cancel()
     else signal?.addEventListener?.('abort', cancel, { once: true })
     try {
-      await this.waitForRequestSlot(signal)
+      await this.waitForRequestSlot(signal, { url, source })
       const { response, url: finalUrl } = await this.fetchCampus(url, requestInit, { source, signal: controller.signal })
       const limit = Math.max(1, Math.min(MAX_ATTACHMENT_RESPONSE_BYTES, Number(maxBytes) || MAX_ATTACHMENT_RESPONSE_BYTES))
       const buffer = await limitedResponseBuffer(response, { maxBytes: limit, source, url: finalUrl })
       const contentType = response.headers.get('content-type') || ''
-      if (response.status === 429 || htmlLooksLikeRateLimit(decodeResponse(buffer, contentType))) {
-        throw new SourceRequestError(`${source} 访问过于频繁，请稍后再试`, {
-          source, status: response.status, url: finalUrl, code: 'ERATELIMIT',
-        })
+      const text = /html|text\//i.test(contentType) ? decodeResponse(buffer, contentType) : ''
+      if (isBackoffResponse(response.status, text)) {
+        throw this.createBackoffError({ source, url: finalUrl, status: response.status, headers: response.headers, text })
       }
       if (!response.ok) throw new SourceRequestError(`${source} 请求失败 (${response.status})`, { source, status: response.status, url: finalUrl })
       if (/html|text\//i.test(contentType) && htmlLooksLikeLogin(decodeResponse(buffer, contentType), finalUrl)) throw new AuthRequiredError(source, finalUrl)
+      this.clearRateLimit(finalUrl)
       return { buffer, url: finalUrl, headers: response.headers }
     } catch (error) {
       if (error?.name === 'AbortError') throw new SourceRequestError(`${source} 请求超时`, { source, url })
@@ -477,14 +578,16 @@ export class SessionClient {
     }
   }
 
-  async page(url, { source = 'school', allowLogin = false, signal = null } = {}) {
+  async page(url, { source = 'school', allowLogin = false, signal = null, transport = 'rendered' } = {}) {
     // A rendered BrowserWindow follows normal Secure-cookie rules. The direct
-    // client above is the controlled path for an official legacy HTTP page.
-    if (!this.pageLoader || isHttpUrl(url)) return this.request(url, {}, { source, allowLogin, signal })
+    // client is also available to server-rendered pages that need no DOM work.
+    if (!this.pageLoader || isHttpUrl(url) || transport === 'direct') {
+      return this.request(url, {}, { source, allowLogin, signal })
+    }
     const startedAt = Date.now()
     this.diagnostic('source.page_started', { source, url: String(url) })
     try {
-      await this.waitForRequestSlot(signal)
+      await this.waitForRequestSlot(signal, { url, source })
       const target = permittedSourceUrl(url)
       if (signal?.aborted) {
         throw new SourceRequestError(`${source} 请求已取消`, { source, url: target, code: 'ABORT_ERR' })
@@ -494,12 +597,11 @@ export class SessionClient {
       const text = result?.base64
         ? decodeSourceBuffer(Buffer.from(String(result.base64), 'base64'), result.contentType || '')
         : String(result?.text || '')
-      if (Number(result?.status) === 429 || htmlLooksLikeRateLimit(text)) {
-        throw new SourceRequestError(`${source} 访问过于频繁，请稍后再试`, {
-          source, status: Number(result?.status) || null, url: finalUrl, code: 'ERATELIMIT',
-        })
+      if (isBackoffResponse(result?.status, text)) {
+        throw this.createBackoffError({ source, url: finalUrl, status: result?.status, headers: result?.headers, text })
       }
       if (!allowLogin && htmlLooksLikeLogin(text, finalUrl)) throw new AuthRequiredError(source, finalUrl)
+      this.clearRateLimit(finalUrl)
       this.diagnostic('source.page_finished', { source, url: finalUrl, bytes: Buffer.byteLength(text), elapsedMs: Date.now() - startedAt })
       return {
         response: null,
@@ -520,21 +622,20 @@ export class SessionClient {
       const startedAt = Date.now()
       this.diagnostic('source.form_started', { source, url: String(url), referer: options.referer ? String(options.referer) : undefined })
       try {
-        await this.waitForRequestSlot(options.signal || null)
+        await this.waitForRequestSlot(options.signal || null, { url, source })
         const target = permittedSourceUrl(url)
         const referer = permittedSourceUrl(options.referer || target)
         const result = await this.formLoader(target, values || {}, { referer, signal: options.signal || null, source })
         const text = String(result?.text || '')
         const finalUrl = permittedSourceUrl(result?.url || target)
-        if (Number(result?.status) === 429 || htmlLooksLikeRateLimit(text)) {
-          throw new SourceRequestError(`${source} 访问过于频繁，请稍后再试`, {
-            source, status: Number(result?.status) || null, url: finalUrl, code: 'ERATELIMIT',
-          })
+        if (isBackoffResponse(result?.status, text)) {
+          throw this.createBackoffError({ source, url: finalUrl, status: result?.status, headers: result?.headers, text })
         }
         if (result?.status && (result.status < 200 || result.status >= 300)) {
           throw new SourceRequestError(`${source} request failed (${result.status})`, { source, status: result.status, url: finalUrl })
         }
         if (!options.allowLogin && htmlLooksLikeLogin(text, finalUrl)) throw new AuthRequiredError(source, finalUrl)
+        this.clearRateLimit(finalUrl)
         this.diagnostic('source.form_finished', { source, url: finalUrl, status: result?.status || 200, bytes: Buffer.byteLength(text), elapsedMs: Date.now() - startedAt })
         return text
       } catch (error) {

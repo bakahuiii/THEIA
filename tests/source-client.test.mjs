@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeSourceBuffer, detectSourceEncoding, SessionClient } from '../core/source-client.mjs'
+import { decodeSourceBuffer, detectSourceEncoding, isSourceRateLimited, SessionClient } from '../core/source-client.mjs'
 
 test('source client detects and decodes GBK from the HTML charset declaration', () => {
   const bytes = Buffer.concat([
@@ -62,9 +62,9 @@ test('session client retries transient GET failures but never retries a POST', a
     {
       requestSession: {
         fetch: async (_url, init) => {
-          if (init.method === 'POST') return new Response('down', { status: 503 })
+          if (init.method === 'POST') return new Response('down', { status: 500 })
           getCalls += 1
-          return getCalls < 3 ? new Response('busy', { status: 503 }) : new Response('ok', { status: 200 })
+          return getCalls < 3 ? new Response('temporary failure', { status: 500 }) : new Response('ok', { status: 200 })
         },
       },
     },
@@ -75,12 +75,12 @@ test('session client retries transient GET failures but never retries a POST', a
   assert.equal(getCalls, 3)
   await assert.rejects(
     client.request('https://jwglxt.buct.edu.cn/jwglxt/retry', { method: 'POST', body: 'x' }, { source: 'retry-test' }),
-    /503/,
+    /500/,
   )
   assert.equal(getCalls, 3)
 })
 
-test('session client stops immediately on a rate-limit response or page', async () => {
+test('session client stops retrying and starts a rate-limit cooldown', async () => {
   let calls = 0
   const client = new SessionClient(
     { cookies: { get: async () => [] } },
@@ -103,6 +103,224 @@ test('session client stops immediately on a rate-limit response or page', async 
   await assert.rejects(
     client.request('https://course.buct.edu.cn/meol/personal.do', {}, { source: 'THEOL' }),
     (error) => error?.code === 'ERATELIMIT',
+  )
+  assert.equal(calls, 1)
+})
+
+test('THEOL busy pages and gateway overloads stop retries and cool down the host', async () => {
+  let now = 10_000
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async () => {
+          calls += 1
+          return new Response('<html><body>系统繁忙，请稍后再试</body></html>', { status: 503 })
+        },
+      },
+      rateLimitCooldownMs: 5_000,
+      maxRateLimitCooldownMs: 10_000,
+      now: () => now,
+    },
+  )
+  const url = 'https://course.buct.edu.cn/meol/personal.do'
+
+  await assert.rejects(client.request(url, {}, { source: 'THEOL' }), (error) => {
+    assert.equal(error.code, 'ESOURCEBUSY')
+    assert.match(error.message, /服务繁忙/u)
+    assert.equal(error.retryAfterMs, 5_000)
+    assert.equal(isSourceRateLimited(error), true)
+    return true
+  })
+  await assert.rejects(client.request(url, {}, { source: 'THEOL' }), (error) => error.code === 'ERATELIMIT')
+  assert.equal(calls, 1)
+
+  now += 5_000
+  await assert.rejects(client.request(url, {}, { source: 'THEOL' }), (error) => error.code === 'ESOURCEBUSY')
+  assert.equal(calls, 2)
+})
+
+test('unclassified campus gateway 503 responses back off without transient retries', async () => {
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async () => {
+          calls += 1
+          return new Response('upstream unavailable', { status: 503 })
+        },
+      },
+    },
+  )
+
+  await assert.rejects(
+    client.request('https://course.buct.edu.cn/meol/personal.do', {}, { source: 'THEOL' }),
+    (error) => error.code === 'ESOURCEBUSY' && isSourceRateLimited(error),
+  )
+  assert.equal(calls, 1)
+})
+
+test('rendered THEOL busy pages are classified before login-page detection', async () => {
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      pageLoader: async () => {
+        calls += 1
+        return { text: '<html><body>服务器繁忙，请稍后访问 <input type="password"></body></html>' }
+      },
+    },
+  )
+
+  await assert.rejects(
+    client.page('https://course.buct.edu.cn/meol/personal.do', { source: 'THEOL' }),
+    (error) => error.code === 'ESOURCEBUSY' && isSourceRateLimited(error),
+  )
+  assert.equal(calls, 1)
+})
+
+test('session client applies a host cooldown after a rate-limit response', async () => {
+  let now = 1_000
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async () => {
+          calls += 1
+          return calls === 1
+            ? new Response('访问太过频繁，请稍后再试', { status: 429, headers: { 'Retry-After': '120' } })
+            : new Response('ok', { status: 200 })
+        },
+      },
+      now: () => now,
+    },
+  )
+  const url = 'https://course.buct.edu.cn/meol/personal.do'
+
+  await assert.rejects(
+    client.request(url, {}, { source: 'THEOL' }),
+    (error) => error?.code === 'ERATELIMIT' && error.retryAfterMs === 120_000,
+  )
+  await assert.rejects(
+    client.request(url, {}, { source: 'THEOL' }),
+    (error) => error?.code === 'ERATELIMIT' && error.retryAfterMs === 120_000,
+  )
+  assert.equal(calls, 1)
+
+  now += 120_000
+  const result = await client.request(url, {}, { source: 'THEOL' })
+  assert.equal(result.text, 'ok')
+  assert.equal(calls, 2)
+})
+
+test('session client rate-limit cooldowns are scoped to the campus host', async () => {
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async (url) => {
+          calls += 1
+          return String(url).includes('course.buct.edu.cn')
+            ? new Response('访问太过频繁，请稍后再试', { status: 200 })
+            : new Response('ok', { status: 200 })
+        },
+      },
+    },
+  )
+
+  await assert.rejects(
+    client.request('https://course.buct.edu.cn/meol/personal.do', {}, { source: 'THEOL' }),
+    { code: 'ERATELIMIT' },
+  )
+  const result = await client.request('https://jwglxt.buct.edu.cn/jwglxt/home', {}, { source: 'JWGLXT' })
+  assert.equal(result.text, 'ok')
+  assert.equal(calls, 2)
+})
+
+test('session client increases its cooldown after repeated rate-limit responses', async () => {
+  let now = 1_000
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async () => {
+          calls += 1
+          return new Response('访问过于频繁，请稍后再试', { status: 429 })
+        },
+      },
+      rateLimitCooldownMs: 100,
+      now: () => now,
+    },
+  )
+  const url = 'https://course.buct.edu.cn/meol/personal.do'
+  const request = () => client.request(url, {}, { source: 'THEOL' })
+
+  await assert.rejects(request(), (error) => error?.retryAfterMs === 100)
+  now += 100
+  await assert.rejects(request(), (error) => error?.retryAfterMs === 200)
+  now += 200
+  await assert.rejects(request(), (error) => error?.retryAfterMs === 400)
+  assert.equal(calls, 3)
+})
+
+test('session client applies rate-limit cooldowns to rendered campus pages', async () => {
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      pageLoader: async () => {
+        calls += 1
+        return { text: '<html><body>访问过于频繁，请稍后再试</body></html>' }
+      },
+    },
+  )
+  const url = 'https://course.buct.edu.cn/meol/personal.do'
+
+  await assert.rejects(client.page(url, { source: 'THEOL' }), { code: 'ERATELIMIT' })
+  await assert.rejects(client.page(url, { source: 'THEOL' }), { code: 'ERATELIMIT' })
+  assert.equal(calls, 1)
+})
+
+test('an in-flight success cannot clear a host cooldown started by a concurrent busy response', async () => {
+  let resolveSlowSuccess
+  let slowSuccessStarted
+  const started = new Promise((resolve) => { slowSuccessStarted = resolve })
+  const slowSuccess = new Promise((resolve) => { resolveSlowSuccess = resolve })
+  let calls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      requestSession: {
+        fetch: async (url) => {
+          calls += 1
+          if (String(url).endsWith('/slow-success')) {
+            slowSuccessStarted()
+            return slowSuccess
+          }
+          return new Response('系统繁忙', { status: 503 })
+        },
+      },
+      rateLimitCooldownMs: 5_000,
+      now: () => 10_000,
+    },
+  )
+  const slowRequest = client.request('https://course.buct.edu.cn/slow-success', {}, { source: 'THEOL' })
+  await started
+  await assert.rejects(
+    client.request('https://course.buct.edu.cn/busy', {}, { source: 'THEOL' }),
+    (error) => error.code === 'ESOURCEBUSY',
+  )
+  resolveSlowSuccess(new Response('ok', { status: 200 }))
+  await slowRequest
+
+  await assert.rejects(
+    client.request('https://course.buct.edu.cn/after-cooldown-check', {}, { source: 'THEOL' }),
+    (error) => error.code === 'ERATELIMIT' && error.retryAfterMs === 5_000,
   )
   assert.equal(calls, 2)
 })
@@ -243,6 +461,36 @@ test('session client uses a supplied browser page loader for rendered HTML', asy
   const page = await client.page('https://course.buct.edu.cn/meol/personal.do', { source: 'test' })
   assert.equal(page.url, 'https://course.buct.edu.cn/meol/personal.do?rendered=1')
   assert.equal(page.text, '<html><body>ready</body></html>')
+})
+
+test('session client can fetch server-rendered HTTPS pages directly without opening a browser window', async () => {
+  let renderedCalls = 0
+  let directCalls = 0
+  const client = new SessionClient(
+    { cookies: { get: async () => [] } },
+    {
+      pageLoader: async () => {
+        renderedCalls += 1
+        throw new Error('rendered page loader should be skipped')
+      },
+      requestSession: {
+        fetch: async (url, init) => {
+          directCalls += 1
+          assert.equal(String(url), 'https://course.buct.edu.cn/meol/personal.do')
+          assert.equal(init.credentials, 'include')
+          return new Response('<html><body>ready</body></html>', { status: 200 })
+        },
+      },
+    },
+  )
+
+  const page = await client.page('https://course.buct.edu.cn/meol/personal.do', {
+    source: 'THEOL',
+    transport: 'direct',
+  })
+  assert.equal(page.text, '<html><body>ready</body></html>')
+  assert.equal(directCalls, 1)
+  assert.equal(renderedCalls, 0)
 })
 
 test('session client classifies THEOL timeout permission pages as authentication failures', async () => {

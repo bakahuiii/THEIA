@@ -319,6 +319,12 @@ export async function runAssignmentScan(runId, generation, { scoped = false, arc
         partialFailedCourseIds.add(normalizedCourseId)
         partialSuccessfulCourseIds.delete(normalizedCourseId)
       }
+      this.onProgress({
+        stage: 'assignments',
+        status: 'syncing',
+        label: `作业与测试扫描 ${partialSuccessfulCourseIds.size + partialFailedCourseIds.size}/${courses.length}`,
+        scope: 'domain',
+      })
       let committed = false
       const partialOutcome = sourceDomainOutcome({
         source: 'theol',
@@ -334,7 +340,7 @@ export async function runAssignmentScan(runId, generation, { scoped = false, arc
         previousRecordCount: this.store.snapshot().assignments.length,
         receivedRecordCount: Array.isArray(assignments) ? assignments.length : 0,
         errorCode: error ? 'partial_assignment_scan' : complete ? null : 'partial_assignment_scan',
-        parserVersion: 'theol-adapter/7',
+        parserVersion: 'theol-adapter/8',
       })
       const state = await this.trackSyncWrite(this.store.update((current) => {
         if (generation !== this.assignmentGeneration || (!scoped && current.sync.runId !== runId)) return current

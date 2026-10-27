@@ -643,7 +643,7 @@ npm run dist:source
 4. 更新发行说明中的实际产物信息；
 5. 生成并验证源码 ZIP；
 6. 运行 packaged smoke；
-7. 按配置发布 COS/GitHub、提交发行说明、推送分支、创建标签和上传 Release。
+7. 提交发行说明、推送分支、创建标签并上传 GitHub Release。
 
 这是一项有外部副作用的操作。只有明确承担发布责任、确认版本和远程目标、确认工作树内容正确时才能运行。若只需要检查打包，使用 `dist:unpacked`、`dist:source` 和 `smoke:packaged`。
 

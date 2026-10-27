@@ -177,7 +177,12 @@ export function htmlLooksLikeLogin(html, finalUrl = '') {
 
 export function htmlLooksLikeRateLimit(html) {
   const lower = String(html || '').toLowerCase()
-  return /访问(?:过于|太过|过度)?频繁|请求(?:过于|太过|过度)?频繁|操作(?:过于|太过|过度)?频繁|请不要频繁|稍后再试/u.test(lower)
+  return /访问(?:过于|太过|过度)?频繁|请求(?:过于|太过|过度)?频繁|操作(?:过于|太过|过度)?频繁|请不要频繁|too many requests/iu.test(lower)
+}
+
+export function htmlLooksLikeSourceBusy(html) {
+  const lower = String(html || '').toLowerCase()
+  return /(?:系统|服务器|服务|请求)(?:暂时)?繁忙|当前访问人数过多|(?:服务|服务器)(?:暂时)?不可用|稍后再试|system busy|server busy|service unavailable|temporarily unavailable/iu.test(lower)
 }
 
 const SENSITIVE_DIAGNOSTIC_KEYS = [

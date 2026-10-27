@@ -57,6 +57,8 @@ test('release packaging also creates a filtered, buildable source archive', asyn
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(packageJson.scripts['dist:source'], 'node scripts/package-source.mjs')
   assert.equal(packageJson.scripts['dist:installer'], 'node scripts/release.mjs')
+  assert.equal(packageJson.scripts['cos:configure'], undefined)
+  assert.equal(packageJson.scripts['cos:publish'], undefined)
 
   const paths = (await collectSourceFiles()).map((entry) => entry.path)
   for (const required of [
@@ -69,7 +71,6 @@ test('release packaging also creates a filtered, buildable source archive', asyn
     'electron/advisor-upgrade-rule.mjs',
     'scripts/package-source.mjs',
     'scripts/release.mjs',
-    'scripts/publish-cos.mjs',
     'scripts/advisor-benchmark-corpus.mjs',
     'scripts/benchmark-advisor.mjs',
     'scripts/strip-jpeg-metadata.mjs',

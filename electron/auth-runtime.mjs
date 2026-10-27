@@ -4,7 +4,7 @@ import { parseJwHomepage } from '../core/parsers/jwglxt.mjs'
 import { parseTheolHome } from '../core/parsers/theol.mjs'
 import { installAuthDebuggerDiagnostics, installAuthNetworkDiagnostics } from './auth-network-diagnostics.mjs'
 
-const AUTH_WINDOW_TIMEOUT_MS = 20_000
+const AUTH_BACKGROUND_WINDOW_TIMEOUT_MS = 20_000
 const AUTH_CREDENTIAL_RETRY_DELAYS_MS = Object.freeze([0, 300, 800, 1_500, 2_500, 4_000, 6_000, 9_000, 13_000])
 const AUTH_CREDENTIAL_MAX_SUBMISSIONS = 1
 
@@ -407,6 +407,11 @@ export function createAuthRuntime({
       const target = loginTargetDetails(actor.source)
       const window = new BrowserWindow(sourceWindowOptions({ title: target.title, width: 1100, height: 760, show: false }))
       actor.window = window
+      window.once('ready-to-show', () => {
+        if (actor.background || !isCurrentAuthActor(actor, window)) return
+        window.show()
+        window.focus()
+      })
       guardSourceWindow(window, {
         source: actor.source,
         theolActor: actor.source === 'theol' ? actor : null,
@@ -484,26 +489,19 @@ export function createAuthRuntime({
       scheduleCredentialFill(actor)
       void pollAuthStatus(actor)
       actor.resolveOpened()
-      // Campus authentication is fully headless. A failed or interactive
-      // provider flow is closed after the bounded attempt instead of exposing
-      // a login window or allowing it to outlive the main application.
-      actor.timeoutTimer = setTimeout(() => {
-        actor.timeoutTimer = null
-        if (!isCurrentAuthActor(actor, window)) return
-        void writeDiagnostic('auth.window_timeout_closed', {
-          source: actor.source,
-          background: Boolean(actor.background),
-          timeoutMs: AUTH_WINDOW_TIMEOUT_MS,
-        })
-        void closeWindowAndWait(window).catch((error) => {
-          if (isCurrentAuthActor(actor, window)) {
-            void writeDiagnostic('auth.window_timeout_close_failed', {
-              source: actor.source,
-              error: diagnosticError(error),
-            })
-          }
-        })
-      }, AUTH_WINDOW_TIMEOUT_MS)
+      if (actor.background) {
+        actor.timeoutTimer = setTimeout(() => {
+          actor.timeoutTimer = null
+          if (!isCurrentAuthActor(actor, window)) return
+          actor.background = false
+          void writeDiagnostic('auth.window_background_fallback_shown', {
+            source: actor.source,
+            timeoutMs: AUTH_BACKGROUND_WINDOW_TIMEOUT_MS,
+          })
+          window.show()
+          window.focus()
+        }, AUTH_BACKGROUND_WINDOW_TIMEOUT_MS)
+      }
       await actor.closed
     }
 

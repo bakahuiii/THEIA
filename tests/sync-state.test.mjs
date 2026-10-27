@@ -2209,6 +2209,7 @@ test('partial assignment scans replace history for successful courses and retain
   const root = await mkdtemp(resolve(tmpdir(), 'theia-assignment-course-partial-'))
   let service
   let activeScan
+  const progress = []
   try {
     const store = new CampusStore(root)
     await store.load()
@@ -2240,7 +2241,9 @@ test('partial assignment scans replace history for successful courses and retain
       store,
       jwglxt: {},
       theol: {
-        async syncAssignments() {
+        async syncAssignments(_courses, { onCourseResult }) {
+          await onCourseResult({ courseId: 'course-success', complete: true, assignments: [] })
+          await onCourseResult({ courseId: 'course-failed', complete: false, assignments: [], error: 'failed course could not be scanned' })
           return {
             assignments: [],
             successfulCourseIds: ['course-success'],
@@ -2259,6 +2262,7 @@ test('partial assignment scans replace history for successful courses and retain
           }
         },
       },
+      onProgress: (event) => progress.push(event),
     })
 
     service.scheduleAssignmentScan(runId)
@@ -2276,6 +2280,10 @@ test('partial assignment scans replace history for successful courses and retain
     assert.equal(state.sync.domains.assignments.outcomes.theol.retainedPrevious, true)
     assert.equal(state.sync.sources.theol.assignmentScan.successfulCourseCount, 1)
     assert.equal(state.sync.sources.theol.assignmentScan.failedCourseCount, 1)
+    assert.deepEqual(
+      progress.filter((event) => event.stage === 'assignments' && /\d+\/2/u.test(event.label || '')).map((event) => event.label),
+      ['作业与测试扫描 1/2', '作业与测试扫描 2/2'],
+    )
   } finally {
     service?.stop()
     await activeScan?.catch(() => undefined)

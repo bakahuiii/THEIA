@@ -11,6 +11,8 @@ import {
 test('rate-limit failures are classified for non-blocking UI handling', () => {
   assert.equal(isRateLimitFailure(new Error('访问太过频繁，请稍后再试')), true)
   assert.equal(isRateLimitFailure(Object.assign(new Error('source failed'), { code: 'ERATELIMIT' })), true)
+  assert.equal(isRateLimitFailure(Object.assign(new Error('THEOL 服务繁忙，已暂停请求'), { code: 'ESOURCEBUSY' })), true)
+  assert.equal(isRateLimitFailure(new Error('503 Service Unavailable')), true)
   assert.equal(isRateLimitFailure(new Error('登录时间超时')), false)
 })
 
