@@ -48,6 +48,9 @@ export function registerAuthIpc({
     const actors = await openLoginWindow({ expectedEpoch: epoch, userInitiated: true })
     await Promise.allSettled((actors || []).map((actor) => actor?.lifecycle || Promise.resolve()))
     if (!(actors || []).some((actor) => actor?.authenticated)) {
+      if (actors?.some((actor) => actor?.rateLimited)) {
+        throw new Error('北化在线正在限制访问，请稍后重试')
+      }
       throw new Error('统一身份认证未完成，请检查凭据或在认证页面完成验证后重试')
     }
   })

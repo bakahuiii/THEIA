@@ -19,11 +19,12 @@ const windowRuntimeSource = await readFile(new URL('../electron/window-runtime.m
 const syncIpcSource = await readFile(new URL('../electron/sync-ipc.mjs', import.meta.url), 'utf8')
 
 function sourceBetween(start, end, source = mainSource) {
-  const startIndex = source.indexOf(start)
+  const normalizedSource = source.replaceAll('\r\n', '\n')
+  const startIndex = normalizedSource.indexOf(start)
   assert.notEqual(startIndex, -1, `missing source marker: ${start}`)
-  const endIndex = source.indexOf(end, startIndex + start.length)
+  const endIndex = normalizedSource.indexOf(end, startIndex + start.length)
   assert.notEqual(endIndex, -1, `missing source marker: ${end}`)
-  return source.slice(startIndex, endIndex)
+  return normalizedSource.slice(startIndex, endIndex)
 }
 
 test('JWGLXT uses the rendered school page queue while sharing its browser cookies', () => {
@@ -188,6 +189,9 @@ test('authentication continuations are bound to their actor window and epoch', (
   const credentialFill = sourceBetween('async function autoFillSavedCredentials(', '\n\n  function scheduleCredentialFill(', authRuntimeSource)
   const pollActor = sourceBetween('async function pollAuthStatus(', '\n\n  async function sourceAlreadyAuthenticated(', authRuntimeSource)
   assert.match(authRuntimeSource, /function isCurrentAuthActor\(actor, window = actor\?\.window\)[\s\S]*?authActorManager\.isCurrent\(actor, window\)/s)
+  assert.match(credentialFill, /const queryElements = \$\{AUTH_PAGE_QUERY_ELEMENTS_SCRIPT\}/)
+  assert.doesNotMatch(credentialFill, /querySelectorAll/)
+  assert.match(credentialFill, /queryElements\(current, 'input:not/)
   assert.match(credentialFill, /isTrustedBuctAuthHostname\(new URL\(frame\.url\)\.hostname\)/)
   assert.match(authRuntimeSource, /hostname === 'buct\.edu\.cn' \|\| hostname\.endsWith\('\.buct\.edu\.cn'\)/)
   assert.match(credentialFill, /input\.autocomplete/)
@@ -260,7 +264,7 @@ test('one CAS login verifies both campus applications before the user sync', () 
   const finishActor = sourceBetween('async function finishAuthActor(', '\n\n  async function openLoginWindow(', authRuntimeSource)
   assert.match(verification, /freshSourceStatus\('jwglxt'\)[\s\S]*?freshSourceStatus\('theol'\)/s)
   assert.match(verification, /rememberVerifiedSession\(source, status\.url \|\| getSourceSessionUrl\(source\), epoch\)/)
-  assert.match(verification, /await getSyncOrchestrator\(\)\.syncForegroundCampusData\(\)/)
+  assert.match(verification, /await getSyncOrchestrator\(\)\.syncForegroundCampusData\(\{[\s\S]*?verifiedTheolStatus: statuses\.theol,[\s\S]*?skipTheol: statuses\.theol\?\.rateLimited === true,[\s\S]*?\}\)/)
   assert.match(finishActor, /const unifiedVerification = actor\.authenticated && actor\.userInitiated && isCampusSource/)
   assert.match(finishActor, /: actor\.userInitiated && isCampusSource\s*\?\s*getUnifiedVerificationPromise\(actor\.epoch\)/)
   assert.match(finishActor, /if \(!actor\.authenticated[\s\S]*?await unifiedVerification[\s\S]*?return/s)

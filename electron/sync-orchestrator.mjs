@@ -42,17 +42,22 @@ export function createSyncOrchestrator({
 
   const loggedOut = () => Boolean(isExplicitlyLoggedOut())
 
-  function syncForegroundCampusData() {
+  function syncForegroundCampusData({ verifiedTheolStatus, skipTheol = false } = {}) {
     const startedAt = Date.now()
     const run = (async () => {
       await writeDiagnostic('sync.foreground_started', {
         domains: FOREGROUND_JWGLXT_SYNC_DOMAINS,
-        sources: ['jwglxt', 'theol'],
+        sources: skipTheol ? ['jwglxt'] : ['jwglxt', 'theol'],
+        ...(skipTheol ? { skippedSources: ['theol'], reason: 'source_rate_limited' } : {}),
       })
-      await Promise.all([
+      const syncs = [
         syncService.syncNow({ sources: ['jwglxt'], domains: FOREGROUND_JWGLXT_SYNC_DOMAINS, foreground: true }),
-        syncService.syncNow({ sources: ['theol'], domains: ['courses', 'notices'], foreground: true }),
-      ])
+      ]
+      if (!skipTheol) syncs.push(syncService.syncNow({
+        sources: ['theol'], domains: ['courses', 'notices'], foreground: true,
+        ...(verifiedTheolStatus?.connected ? { verifiedTheolStatus } : {}),
+      }))
+      await Promise.all(syncs)
       const snapshot = store.snapshot()
       // The terminal snapshot is also returned to the IPC caller. Sending it
       // once more covers a renderer that missed the final progress event.

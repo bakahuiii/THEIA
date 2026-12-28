@@ -3,15 +3,15 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
 import { collectSourceFiles, isForbiddenSourcePath, verifySourceArchive } from '../scripts/package-source.mjs'
-import { renderReleaseDocument } from '../scripts/release.mjs'
+import { githubRemoteUrl, releaseOutputDirectory, renderReleaseDocument } from '../scripts/release.mjs'
 import { stripJpegMetadata } from '../scripts/strip-jpeg-metadata.mjs'
 
 test('Windows packaging writes THEIA executable metadata and unpacks the offline OCR runtime', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(packageJson.version, '0.7.8')
+  assert.equal(packageJson.version, '0.8.0')
   assert.equal(packageJson.build.productName, 'THEIA')
   assert.equal(packageJson.build.appId, 'io.github.bakahuiii.theia')
   assert.equal(packageJson.build.nsis.guid, '2467e4eb-7496-532c-ab2c-b64234a36eb3')
@@ -115,6 +115,17 @@ test('automatic release notes keep artifact checksums and publish state explicit
   assert.match(published, /DEF456/)
   assert.match(published, /GitHub Release：https:\/\/github\.com\/bakahuiii\/THEIA\/releases\/tag\/v0\.6\.3/)
   assert.equal((published.match(/^## 发布文件$/gm) || []).length, 1)
+})
+
+test('release Git pushes target only the configured GitHub repository', () => {
+  assert.equal(githubRemoteUrl({ owner: 'bakahuiii', repo: 'THEIA' }), 'https://github.com/bakahuiii/THEIA.git')
+  assert.throws(() => githubRemoteUrl({ owner: 'bakahuiii/THEIA', repo: 'THEIA' }), /GitHub 发布目标无效/)
+  assert.throws(() => githubRemoteUrl({ owner: 'bakahuiii', repo: 'THEIA.git@evil.example' }), /GitHub 发布目标无效/)
+})
+
+test('release artifacts use a version-specific output directory', () => {
+  assert.equal(releaseOutputDirectory('H:/work/THEIA', '0.8.0'), resolve('H:/work/THEIA', 'release-bin', 'v0.8.0'))
+  assert.throws(() => releaseOutputDirectory('H:/work/THEIA', '../../outside'), /Invalid package version/)
 })
 
 test('source archive verification rejects implicit directories and rewritten paths', async (context) => {

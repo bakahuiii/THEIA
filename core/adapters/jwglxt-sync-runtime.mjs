@@ -1,5 +1,6 @@
 import { compactError } from '../util.mjs'
-import { AuthRequiredError } from '../source-client.mjs'
+import { AuthRequiredError, isSourceRateLimited } from '../source-client.mjs'
+import { CHOSEN_LIST_URL, INDEX_URL as SELECTION_INDEX_URL } from '../course-selection-config.mjs'
 import { categoryLabelOf, preferredCourseCategory } from '../course-category.mjs'
 import {
   describeJwSchedulePayload,
@@ -584,26 +585,56 @@ export const JWGLXT_SYNC_METHODS = {
 
     const selectedCoursesTask = needsSelectedCourses ? (async () => {
       const selectedCoursesUrl = new URL('xsxxxggl/xsxxwh_cxXsxkxx.html?gnmkdm=N100801', BASE).toString()
+      let useChosenList = false
       const allSelectedCourses = []
       const fetchLog = []
       const taskErrors = []
       this.onProgress?.({ stage: 'selected-courses', status: 'syncing', label: `正在读取已选课程（${relevantTerms.length} 个学期）…` })
       for (const t of relevantTerms) {
         try {
-          const body = await this.client.form(selectedCoursesUrl, {
-            xnm: String(t.year),
-            xqm: selectedCourseTerm(t),
-            ...queryModel(5000),
-            time: '1',
-          }, { source: `Selected courses ${t.label}`, referer: selectedCoursesUrl })
+          let body
+          if (!useChosenList) {
+            try {
+              body = await this.client.form(selectedCoursesUrl, {
+                xnm: String(t.year),
+                xqm: selectedCourseTerm(t),
+                ...queryModel(5000),
+                time: '1',
+              }, { source: `Selected courses ${t.label}`, referer: selectedCoursesUrl })
+            } catch (error) {
+              if (Number(error?.status) !== 404) throw error
+              useChosenList = true
+              this.onDiagnostic('jwglxt.selected_courses_fallback', { status: 404 })
+            }
+          }
+          if (useChosenList) {
+            body = await this.client.form(CHOSEN_LIST_URL, {
+              xkxnm: String(t.year), xkxqm: selectedCourseTerm(t),
+            }, { source: `已选课程 ${t.label}`, referer: SELECTION_INDEX_URL })
+          }
           assertValidQueryPayload(body, 'selected_courses')
-          const parsed = parseJwSelectedCourses(body, { term: t, sourceUrl: selectedCoursesUrl, capturedAt })
+          const parsed = parseJwSelectedCourses(body, {
+            term: t, sourceUrl: useChosenList ? CHOSEN_LIST_URL : selectedCoursesUrl, capturedAt,
+            validateChosenList: useChosenList,
+          })
           fetchLog.push({ termId: t.id, count: parsed.length })
           allSelectedCourses.push(...parsed)
         } catch (error) {
-          fetchLog.push({ termId: t.id, count: 0, error: compactError(error) })
-          taskErrors.push(compactError(error))
+          const message = compactError(error)
+          fetchLog.push({ termId: t.id, count: 0, error: message })
+          taskErrors.push(message)
+          if (useChosenList || error instanceof AuthRequiredError || Number(error?.code) === 1006
+            || [401, 403].includes(Number(error?.status)) || isSourceRateLimited(error)) {
+            for (const skipped of relevantTerms.slice(fetchLog.length)) {
+              fetchLog.push({ termId: skipped.id, count: 0, error: message })
+            }
+            break
+          }
         }
+      }
+      if (useChosenList && !allSelectedCourses.length) {
+        const error = taskErrors[0] || '已选课程原查询入口不可用，备用入口未返回可核实的选课记录'
+        return { value: undefined, fetchLog: fetchLog.map((row) => ({ ...row, error: row.error || error })), errors: [error] }
       }
       return { value: fetchLog.some((item) => !item.error) ? allSelectedCourses : undefined, fetchLog, errors: taskErrors }
     })() : Promise.resolve({ value: undefined, fetchLog: [], errors: [] })
@@ -629,18 +660,21 @@ export const JWGLXT_SYNC_METHODS = {
     })() : Promise.resolve({ value: undefined, errors: [] })
 
     const [selectedCoursesResult, noticesResult] = await Promise.all([selectedCoursesTask, noticesTask])
-      const selectedCourses = selectedCoursesResult.value
-      const selectedCoursesFetchLog = selectedCoursesResult.fetchLog
-      const notices = noticesResult.value
-      errors.push(...selectedCoursesResult.errors, ...noticesResult.errors)
+    const selectedCourses = selectedCoursesResult.value
+    const selectedCoursesFetchLog = selectedCoursesResult.fetchLog
+    const notices = noticesResult.value
+    errors.push(...selectedCoursesResult.errors, ...noticesResult.errors)
 
+    let selectedCoursesOutcome
     if (wants('selected-courses')) {
-      await notifyDomainResult('selected-courses', selectedCourses, selectedCourses === undefined
-        ? failedDomain('selected_courses_read_failed')
+      selectedCoursesOutcome = selectedCourses === undefined
+        ? failedDomain('selected_courses_read_failed', fetchCoverage(selectedCoursesFetchLog))
         : successfulDomain(selectedCourses, 'selected-courses', capturedAt, {
             completeness: selectedCoursesFetchLog.some((item) => item.error) ? 'partial' : 'complete',
             errorCode: selectedCoursesFetchLog.some((item) => item.error) ? 'partial_selected_courses_read' : null,
-          }), {
+            ...fetchCoverage(selectedCoursesFetchLog),
+          })
+      await notifyDomainResult('selected-courses', selectedCourses, selectedCoursesOutcome, {
         errors: selectedCoursesResult.errors,
         source: { connected: true, checkedAt: capturedAt, errors: selectedCoursesResult.errors },
       })
@@ -745,13 +779,7 @@ export const JWGLXT_SYNC_METHODS = {
           errorCode: examsFetchLog.some((item) => item.error) ? 'partial_exams_read' : null,
           ...fetchCoverage(examsFetchLog),
         })
-    if (wants('selected-courses')) domainOutcomes['selected-courses'] = selectedCourses === undefined
-      ? failedDomain('selected_courses_read_failed', fetchCoverage(selectedCoursesFetchLog))
-      : successfulDomain(selectedCourses, 'selected-courses', capturedAt, {
-          completeness: selectedCoursesFetchLog.some((item) => item.error) ? 'partial' : 'complete',
-          errorCode: selectedCoursesFetchLog.some((item) => item.error) ? 'partial_selected_courses_read' : null,
-          ...fetchCoverage(selectedCoursesFetchLog),
-        })
+    if (wants('selected-courses')) domainOutcomes['selected-courses'] = selectedCoursesOutcome
     if (wants('academic-progress')) domainOutcomes['academic-progress'] = academicProgress === null || academicProgress === undefined
       ? failedDomain('academic_progress_read_failed')
       : successfulDomain(academicProgress, 'academic-progress', capturedAt, {

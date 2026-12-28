@@ -3,6 +3,7 @@ import { JWGLXT_URLS } from '../core/adapters/jwglxt.mjs'
 import { parseJwHomepage } from '../core/parsers/jwglxt.mjs'
 import { parseTheolHome } from '../core/parsers/theol.mjs'
 import { installAuthDebuggerDiagnostics, installAuthNetworkDiagnostics } from './auth-network-diagnostics.mjs'
+import { AUTH_PAGE_QUERY_ELEMENTS_SCRIPT } from './auth-credential-fill.mjs'
 
 const AUTH_BACKGROUND_WINDOW_TIMEOUT_MS = 20_000
 const AUTH_CREDENTIAL_RETRY_DELAYS_MS = Object.freeze([0, 300, 800, 1_500, 2_500, 4_000, 6_000, 9_000, 13_000])
@@ -109,7 +110,8 @@ export function createAuthRuntime({
     if (!isCurrentAuthActor(actor, window) || actor.epoch !== epoch) return
     if (!credentials) return
     const attemptKey = `${source}:unified:${credentials.updatedAt || ''}`
-    const attempt = credentialAttempts.get(window.webContents.id)
+    const webContentsId = window.webContents.id
+    const attempt = credentialAttempts.get(webContentsId)
     if (attempt?.key === attemptKey) {
       if (attempt.inFlight || attempt.submittedAt) return
     }
@@ -118,11 +120,17 @@ export function createAuthRuntime({
     // Mark the probe while the renderer call is in flight. Frame-load events
     // arrive in parallel with the timers below, so this guard must be set before
     // executeJavaScript rather than after the result comes back.
-    credentialAttempts.set(window.webContents.id, { key: attemptKey, inFlight: true, submittedAt: 0 })
+    const probe = { key: attemptKey, inFlight: true, submittedAt: 0 }
+    credentialAttempts.set(webContentsId, probe)
 
     const payload = JSON.stringify(JSON.stringify({ username: credentials.username, password: credentials.password }))
     const script = `(({ username, password }) => {
-      const owner = window.parent || window
+      const queryElements = ${AUTH_PAGE_QUERY_ELEMENTS_SCRIPT}
+      const parentWindow = (() => { try { return window.parent } catch { return null } })()
+      const owner = parentWindow || window
+      const readWindowValue = (target, name) => {
+        try { return target?.[name] } catch { return null }
+      }
       const readCookie = (doc, name) => {
         const prefix = name + '='
         const raw = String(doc?.cookie || '').split(';').map((item) => item.trim()).find((item) => item.startsWith(prefix))?.slice(prefix.length)
@@ -130,7 +138,8 @@ export function createAuthRuntime({
         try { return decodeURIComponent(raw) } catch { return raw }
       }
       const readCookieFlowKey = () => {
-        for (const doc of [owner.document, window.document]) {
+        for (const doc of [readWindowValue(owner, 'document'), readWindowValue(window, 'document')]) {
+          if (!doc) continue
           const raw = readCookie(doc, 'COOKIE_INFO')
           if (!raw) continue
           try {
@@ -147,22 +156,22 @@ export function createAuthRuntime({
       // its dynamic login component has initialized. Keep the old global and
       // COOKIE_INFO paths, but use the marker as an additional source.
       const flowKey = String(
-        owner.flowKey
-          || window.flowKey
+        readWindowValue(owner, 'flowKey')
+          || readWindowValue(window, 'flowKey')
           || readCookieFlowKey()
           || readElementText(owner, 'login-page-flowkey')
           || readElementText(window, 'login-page-flowkey'),
       ).trim()
-      const publicKey = String(owner.publicKey || window.publicKey || '').trim()
-      const captcha = String(owner.captcha || window.captcha || '').trim()
-      const mfa = String(owner.mfa || window.mfa || '').trim()
+      const publicKey = String(readWindowValue(owner, 'publicKey') || readWindowValue(window, 'publicKey') || '').trim()
+      const captcha = String(readWindowValue(owner, 'captcha') || readWindowValue(window, 'captcha') || '').trim()
+      const mfa = String(readWindowValue(owner, 'mfa') || readWindowValue(window, 'mfa') || '').trim()
       const clickPasswordLoginChoice = () => {
         const visible = (element) => {
           const view = element.ownerDocument.defaultView
           const style = view.getComputedStyle(element)
           return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
         }
-        const choices = [...document.querySelectorAll('button, a, [role="button"], [data-login-type], [title], [aria-label]')]
+        const choices = queryElements(document, 'button, a, [role="button"], [data-login-type], [title], [aria-label]')
         const choice = choices.find((element) => visible(element) && /用户名密码|账号密码|密码登录|UsernamePassword|password/i.test([
           element.textContent,
           element.getAttribute('title'),
@@ -176,7 +185,7 @@ export function createAuthRuntime({
       }
       const passwordChoiceClicked = clickPasswordLoginChoice()
       const documents = [document]
-      for (const frame of document.querySelectorAll('iframe')) {
+      for (const frame of queryElements(document, 'iframe')) {
         try { if (frame.contentDocument) documents.push(frame.contentDocument) } catch {}
       }
       const visible = (element) => {
@@ -185,7 +194,7 @@ export function createAuthRuntime({
         return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
       }
       const hasVisibleCredentialFields = documents.some((current) => {
-        const inputs = [...current.querySelectorAll('input:not([type="hidden"])')].filter(visible)
+        const inputs = queryElements(current, 'input:not([type="hidden"])').filter(visible)
         return inputs.some((input) => String(input.type || '').toLowerCase() === 'password')
           && inputs.some((input) => String(input.type || '').toLowerCase() !== 'password')
       })
@@ -218,11 +227,11 @@ export function createAuthRuntime({
         element.dispatchEvent(new view.Event('blur', { bubbles: true }))
       }
       // Collect all visible inputs for diagnostics
-      const allInputs = [...document.querySelectorAll('input:not([type="hidden"])')].map(el => ({
+      const allInputs = queryElements(document, 'input:not([type="hidden"])').map(el => ({
         type: el.type, name: el.name, id: el.id, visible: visible(el), value: el.value?.length
       }))
       for (const current of documents) {
-        const visibleInputs = [...current.querySelectorAll('input:not([type="hidden"])')].filter(visible)
+        const visibleInputs = queryElements(current, 'input:not([type="hidden"])').filter(visible)
         const verificationInput = visibleInputs.find((input) => /captcha|验证码|校验码/i.test([input.name, input.id, input.placeholder].filter(Boolean).join(' ')))
         if (verificationInput && !String(verificationInput.value || '').trim()) {
           return { submitted: false, reason: 'additional-verification-required', verificationInputPresent: true, ...state, inputs: allInputs }
@@ -236,9 +245,10 @@ export function createAuthRuntime({
           String(input.type || '').toLowerCase() === 'password'
           || /^(?:password|pwd|mm)$/i.test([input.name, input.id, input.autocomplete].filter(Boolean).join(' ').trim())
         ))
-        const submit = [...current.querySelectorAll(
-          'button.btn-submit, button[type="submit"], input[type="submit"], a.btn-login, button.login-btn, button[name="login"]'
-        )].find(visible)
+        const submit = queryElements(
+          current,
+          'button.btn-submit, button[type="submit"], input[type="submit"], a.btn-login, button.login-btn, button[name="login"]',
+        ).find(visible)
         if (!usernameInput || !passwordInput) continue
         setValue(usernameInput, username)
         setValue(passwordInput, password)
@@ -253,38 +263,43 @@ export function createAuthRuntime({
       }
       return { submitted: false, reason: 'login-form-not-ready', ...state, inputs: allInputs }
     })(JSON.parse(${payload}))`
-    for (const frame of authFrames) {
-      const result = await frame.executeJavaScript(script)
-      if (!isCurrentAuthActor(actor, window) || actor.epoch !== epoch) return
-      const visibleInputs = result?.inputs?.filter((input) => input.visible) || []
-      if (result?.submitted || visibleInputs.length || result?.reason) {
-        void writeDiagnostic('auth.credentials_fill_result', {
-          source,
-          submitted: result?.submitted,
-          reason: result?.reason || null,
-          flowKeyReady: result?.flowKeyReady === true,
-          publicKeyReady: result?.publicKeyReady === true,
-          additionalVerification: result?.captcha || null,
-          mfa: result?.mfa || null,
-          verificationInputPresent: result?.verificationInputPresent === true,
-          passwordChoiceClicked: result?.passwordChoiceClicked === true,
-          usernameField: result?.usernameField,
-          usernameFilled: result?.usernameFilled,
-          inputs: visibleInputs,
-        })
+    try {
+      for (const frame of authFrames) {
+        const result = await frame.executeJavaScript(script)
+        if (!isCurrentAuthActor(actor, window) || actor.epoch !== epoch) return
+        const visibleInputs = result?.inputs?.filter((input) => input.visible) || []
+        if (result?.submitted || visibleInputs.length || result?.reason) {
+          void writeDiagnostic('auth.credentials_fill_result', {
+            source,
+            submitted: result?.submitted,
+            reason: result?.reason || null,
+            flowKeyReady: result?.flowKeyReady === true,
+            publicKeyReady: result?.publicKeyReady === true,
+            additionalVerification: result?.captcha || null,
+            mfa: result?.mfa || null,
+            verificationInputPresent: result?.verificationInputPresent === true,
+            passwordChoiceClicked: result?.passwordChoiceClicked === true,
+            usernameField: result?.usernameField,
+            usernameFilled: result?.usernameFilled,
+            inputs: visibleInputs,
+          })
+        }
+        if (result?.submitted) {
+          actor.credentialSubmitCount = Number(actor.credentialSubmitCount || 0) + 1
+          credentialAttempts.set(webContentsId, {
+            key: attemptKey,
+            inFlight: false,
+            submittedAt: Date.now(),
+          })
+          void writeDiagnostic('auth.credentials_submitted', { source, frame: diagnosticUrl(frame.url) })
+          return
+        }
       }
-      if (result?.submitted) {
-        actor.credentialSubmitCount = Number(actor.credentialSubmitCount || 0) + 1
-        credentialAttempts.set(window.webContents.id, {
-          key: attemptKey,
-          inFlight: false,
-          submittedAt: Date.now(),
-        })
-        void writeDiagnostic('auth.credentials_submitted', { source, frame: diagnosticUrl(frame.url) })
-        return
-      }
+    } finally {
+      // A navigation may destroy the frame while the probe is running.
+      // Never clear a newer probe or a completed submission.
+      if (credentialAttempts.get(webContentsId) === probe) credentialAttempts.delete(webContentsId)
     }
-    if (isCurrentAuthActor(actor, window)) credentialAttempts.delete(window.webContents.id)
   }
 
   function scheduleCredentialFill(actor) {
@@ -393,6 +408,12 @@ export function createAuthRuntime({
       if (actor.invalidated || actor.epoch !== getAuthEpoch() || authActors.get(actor.source) !== actor) return
       const status = await sourceAlreadyAuthenticated(actor)
       if (actor.invalidated || actor.epoch !== getAuthEpoch() || authActors.get(actor.source) !== actor) return
+      if (status.rateLimited) {
+        actor.rateLimited = true
+        void writeDiagnostic('auth.source_cooling_down', { source: actor.source, retryAfterMs: status.retryAfterMs })
+        actor.resolveOpened()
+        return
+      }
       if (status.connected) {
         actor.sessionReused = true
         if (!verifiedSessions[actor.source] && actor.source !== 'tygl') {

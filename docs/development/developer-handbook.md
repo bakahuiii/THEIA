@@ -638,12 +638,12 @@ npm run dist:source
 `npm run dist:installer` 的当前实现会：
 
 1. 要求工作树干净并检查 GitHub 认证；
-2. 构建 Windows x64 NSIS 安装器；
+2. 在 `release-bin/v<version>/` 独立目录构建 Windows x64 NSIS 安装器，保留其它调试包；
 3. 检查 installer、blockmap 和 `latest.yml`；
 4. 更新发行说明中的实际产物信息；
 5. 生成并验证源码 ZIP；
 6. 运行 packaged smoke；
-7. 提交发行说明、推送分支、创建标签并上传 GitHub Release。
+7. 提交发行说明，仅推送到 `package.json` 配置的 GitHub 仓库，创建标签并上传 GitHub Release。
 
 这是一项有外部副作用的操作。只有明确承担发布责任、确认版本和远程目标、确认工作树内容正确时才能运行。若只需要检查打包，使用 `dist:unpacked`、`dist:source` 和 `smoke:packaged`。
 

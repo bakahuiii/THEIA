@@ -15,10 +15,11 @@ const MAX_BINARY_RESPONSE_BYTES = 32 * 1024 * 1024
 const MAX_TEXT_RESPONSE_BYTES = 16 * 1024 * 1024
 
 export class AcademicApiError extends Error {
-  constructor(code, message) {
+  constructor(code, message, status = null) {
     super(message)
     this.name = 'AcademicApiError'
     this.code = code
+    if (status !== null) this.status = status
   }
 }
 
@@ -336,7 +337,7 @@ export class AcademicApiClient {
         request: describeRequest(init),
         response: textual ? describeResponse(text) : { kind: 'binary', contentType, bytes: buffer.length },
       })
-      if (!response.ok) throw new AcademicApiError(response.status === 503 ? 2333 : 999, `教务 API 请求失败 (${response.status})`)
+      if (!response.ok) throw new AcademicApiError(response.status === 503 ? 2333 : 999, `教务 API 请求失败 (${response.status})`, response.status)
       let finalUrl
       try { finalUrl = permittedAcademicApiUrl(response.url || target) } catch {
         throw new AcademicApiError(999, '教务 API 返回了非校园网地址')

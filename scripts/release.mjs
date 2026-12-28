@@ -4,9 +4,16 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { execFile, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
+import { packageSource } from './package-source.mjs'
 
 export const PROJECT_ROOT = resolve(import.meta.dirname, '..')
-export const RELEASE_DIRECTORY = resolve(PROJECT_ROOT, 'release-bin')
+export function releaseOutputDirectory(projectRoot, version) {
+  const releaseVersion = String(version || '').trim()
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(releaseVersion)) {
+    throw new Error(`Invalid package version: ${releaseVersion}`)
+  }
+  return resolve(projectRoot, 'release-bin', `v${releaseVersion}`)
+}
 
 function npmCommand() {
   return process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -101,6 +108,15 @@ async function assertGithubAuth(projectRoot) {
   await run('gh', ['auth', 'status', '--hostname', 'github.com'], { cwd: projectRoot })
 }
 
+export function githubRemoteUrl(repository) {
+  const owner = String(repository?.owner || '').trim()
+  const repo = String(repository?.repo || '').trim()
+  if (!/^[A-Za-z0-9-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+    throw new Error('GitHub 发布目标无效')
+  }
+  return `https://github.com/${owner}/${repo}.git`
+}
+
 async function updateReleaseDocument({ projectRoot, version, artifacts, sourcePending, published = false, releaseUrl = null }) {
   const path = resolve(projectRoot, 'docs', 'releases', `v${version}.md`)
   const current = await readFile(path, 'utf8')
@@ -121,13 +137,13 @@ async function commitReleaseDocument(projectRoot, version, documentPath) {
   return true
 }
 
-async function pushBranch(projectRoot) {
+async function pushBranch(projectRoot, remoteUrl) {
   const branch = (await capture('git', ['branch', '--show-current'], { cwd: projectRoot })).stdout.trim()
   if (!branch) throw new Error('不能从 detached HEAD 自动发布')
-  await run('git', ['push', 'origin', `HEAD:${branch}`], { cwd: projectRoot })
+  await run('git', ['push', remoteUrl, `HEAD:${branch}`], { cwd: projectRoot })
 }
 
-async function ensureTag(projectRoot, version) {
+async function ensureTag(projectRoot, version, remoteUrl) {
   const tag = `v${version}`
   const head = (await capture('git', ['rev-parse', 'HEAD'], { cwd: projectRoot })).stdout.trim()
   const existing = await capture('git', ['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { cwd: projectRoot, allowFailure: true })
@@ -137,7 +153,7 @@ async function ensureTag(projectRoot, version) {
   } else {
     await run('git', ['tag', '-a', tag, '-m', `THEIA ${tag}`], { cwd: projectRoot })
   }
-  await run('git', ['push', 'origin', `refs/tags/${tag}`], { cwd: projectRoot })
+  await run('git', ['push', remoteUrl, `refs/tags/${tag}`], { cwd: projectRoot })
   return tag
 }
 
@@ -159,20 +175,27 @@ export async function release({ projectRoot = PROJECT_ROOT } = {}) {
   if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`Invalid package version: ${version}`)
   const repository = manifest.build?.publish?.find?.((item) => item.provider === 'github')
   if (!repository?.owner || !repository.repo) throw new Error('package.json 缺少 GitHub publish 配置')
-  const releaseDirectory = resolve(projectRoot, 'release-bin')
+  const remoteUrl = githubRemoteUrl(repository)
+  const releaseDirectory = releaseOutputDirectory(projectRoot, version)
 
   await assertCleanWorktree(projectRoot)
   await assertGithubAuth(projectRoot)
   await run(npmCommand(), ['run', 'build'], { cwd: projectRoot })
   const builder = resolve(projectRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder')
-  await run(builder, ['--win', 'nsis', '--x64', '--publish', 'never'], { cwd: projectRoot })
+  await run(builder, [
+    '--win', 'nsis', '--x64', '--publish', 'never',
+    `--config.directories.output=${releaseDirectory}`,
+  ], { cwd: projectRoot })
 
   const installer = await inspectArtifact(resolve(releaseDirectory, `THEIA-${version}-x64-win.exe`), 'Windows x64 NSIS 安装包')
   const blockmap = await inspectArtifact(resolve(releaseDirectory, `THEIA-${version}-x64-win.exe.blockmap`), 'electron-builder 更新块映射')
   const metadata = await inspectArtifact(resolve(releaseDirectory, 'latest.yml'), 'electron-updater 发布元数据')
   const documentPath = await updateReleaseDocument({ projectRoot, version, artifacts: [installer, blockmap, metadata], sourcePending: true })
-  await run(npmCommand(), ['run', 'dist:source'], { cwd: projectRoot })
-  await run(npmCommand(), ['run', 'smoke:packaged'], { cwd: projectRoot })
+  await packageSource({ projectRoot, outputDirectory: releaseDirectory })
+  await run(process.execPath, [
+    resolve(projectRoot, 'scripts', 'smoke-packaged.mjs'),
+    resolve(releaseDirectory, 'win-unpacked', 'THEIA.exe'),
+  ], { cwd: projectRoot })
 
   const source = await inspectArtifact(resolve(releaseDirectory, `THEIA-${version}-source.zip`), '带 SOURCE-MANIFEST.json 的源码归档')
   const artifacts = [installer, blockmap, metadata, source]
@@ -180,8 +203,8 @@ export async function release({ projectRoot = PROJECT_ROOT } = {}) {
   const releaseUrl = `https://github.com/${repository.owner}/${repository.repo}/releases/tag/${tag}`
   await updateReleaseDocument({ projectRoot, version, artifacts, published: true, releaseUrl })
   await commitReleaseDocument(projectRoot, version, documentPath)
-  await pushBranch(projectRoot)
-  await ensureTag(projectRoot, version)
+  await pushBranch(projectRoot, remoteUrl)
+  await ensureTag(projectRoot, version, remoteUrl)
   await publishGithubRelease({ projectRoot, repository: `${repository.owner}/${repository.repo}`, tag, artifacts, documentPath })
   return { version, tag, releaseUrl, artifacts }
 }

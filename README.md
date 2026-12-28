@@ -1,8 +1,8 @@
 # THEIA
 
-> THEIA v0.7.9：北京化工大学校园工作台使用说明
+> THEIA v0.8.0：北京化工大学校园工作台使用说明
 
-[下载 Windows x64 v0.7.9](https://github.com/bakahuiii/THEIA/releases/download/v0.7.9/THEIA-0.7.9-x64-win.exe) · [GitHub 源码](https://github.com/bakahuiii/THEIA) · [Android 客户端](https://github.com/bakahuiii/THEIA-Android) · [用户指南](docs/guides/USER_GUIDE.md) · [发行说明](docs/releases/v0.7.9.md)
+[下载 Windows x64 v0.8.0](https://github.com/bakahuiii/THEIA/releases/download/v0.8.0/THEIA-0.8.0-x64-win.exe) · [GitHub 源码](https://github.com/bakahuiii/THEIA) · [Android 客户端](https://github.com/bakahuiii/THEIA-Android) · [用户指南](docs/guides/USER_GUIDE.md) · [发行说明](docs/releases/v0.8.0.md)
 
 THEIA 是面向北京化工大学学生的本地优先 Windows 校园工作台。它把教务系统、北化在线 THEOL、校园邮箱和本地学习工具放到同一个桌面应用中，负责读取、整理、计算、提醒和准备操作；学校系统中的最终提交、选课决定和成绩认定仍由用户确认。
 
@@ -20,7 +20,7 @@ THEIA 面向所有人开放协作，任何人都可以 Fork 项目、参与开�
 - [贡献与提交](CONTRIBUTING.md)：工作区卫生、检查命令和改动边界。
 - [开发者手册](docs/development/developer-handbook.md)：面向全体开发者的架构、数据、IPC、Agent、测试和交接说明。
 - [Iris 使用指南](docs/guides/IRIS_GUIDE.md)：QQ 伴侣的配置和使用方式。
-- [v0.7.9 发行说明](docs/releases/v0.7.9.md)：版本变更、发布文件和校验值。
+- [v0.8.0 发行说明](docs/releases/v0.8.0.md)：版本变更、发布文件和校验值。
 - [安全策略](SECURITY.md)：安全问题的报告方式。
 
 ## 前言
@@ -331,7 +331,7 @@ theia classroom/教室/空闲/c <节次>    查看指定节次的空闲教室图
 
 更新检查、下载和安装均使用 GitHub Release，不配置或回退到其他更新源。若网络无法访问 GitHub，可从发行页手动下载 Windows 安装包。
 
-当前 v0.7.9 的安装包、源码归档和 SHA-256 校验值见[发行说明](docs/releases/v0.7.9.md)。安装包未配置可公开验证的 Authenticode 证书，Windows 可能显示未知发布者或 SmartScreen 提示。
+当前 v0.8.0 的安装包、源码归档和 SHA-256 校验值见[发行说明](docs/releases/v0.8.0.md)。安装包未配置可公开验证的 Authenticode 证书，Windows 可能显示未知发布者或 SmartScreen 提示。
 
 ---
 

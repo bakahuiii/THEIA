@@ -6,9 +6,10 @@ import {
   resolveRuntimeBridge,
 } from '../src/bridge-runtime.mjs'
 
-const bridgeSource = await readFile(new URL('../src/bridge.ts', import.meta.url), 'utf8')
+const normalizeLines = (value) => value.replaceAll('\r\n', '\n')
+const bridgeSource = normalizeLines(await readFile(new URL('../src/bridge.ts', import.meta.url), 'utf8'))
 const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
-const appHookSource = await readFile(new URL('../src/hooks/useTheiaApp.ts', import.meta.url), 'utf8')
+const appHookSource = normalizeLines(await readFile(new URL('../src/hooks/useTheiaApp.ts', import.meta.url), 'utf8'))
 
 function methodBody(name) {
   const start = bridgeSource.indexOf(`async ${name}(`)

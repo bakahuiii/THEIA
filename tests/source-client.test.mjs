@@ -493,6 +493,41 @@ test('session client can fetch server-rendered HTTPS pages directly without open
   assert.equal(renderedCalls, 0)
 })
 
+test('authenticated academic pages can include inactive login and timeout translations', async () => {
+  const text = [
+    '<html><head><script>const labels = {"again":"请重新登录", "restricted":"没有权限访问本页面"}</script></head>',
+    '<script>const unusedForm = \'<input type="password">\'</script>',
+    '<body><!-- 登录已超时 --><style>.warning::after{content:"会话超时"}</style>',
+    '<template>会话已过期</template><form id="ajaxForm" data-message="登录时间超时">',
+    '<select name="xnm"></select><select name="xqm"></select>查询</form></body></html>',
+  ].join('')
+  const client = new SessionClient({ cookies: { get: async () => [] } }, {
+    pageLoader: async (url) => ({ url, text }),
+    formLoader: async (url) => ({ url, text, status: 200 }),
+    requestSession: { fetch: async () => new Response(text) },
+  })
+  const url = 'https://jwglxt.buct.edu.cn/jwglxt/cjcx/cjcx_cxXsgrcj.html'
+  assert.equal((await client.page(url)).text, text)
+  assert.equal((await client.page(url + '?next=/login')).text, text)
+  assert.equal((await client.page(url, { transport: 'direct' })).text, text)
+  assert.equal(await client.form(url, {}), text)
+})
+
+test('real redirects, login fields, timeout messages and script-only alerts still require authentication', async () => {
+  const url = 'https://jwglxt.buct.edu.cn/jwglxt/kwgl/kscx_cxXsksxxIndex.html'
+  for (const page of [
+    { url: 'https://sidportal.buct.edu.cn/login', text: '<div>统一身份认证</div>' },
+    { url, text: '<form><input type="password"></form>' },
+    { url, text: '<script>const fallback = "请重新登录"</script><div>会话已过期</div>' },
+    { url, text: '<html><body>权限已过期，请<a>重新登录</a></body></html>' },
+    { url, text: '<script>window.alert("会话超时，请重新登录")</script>' },
+    { url, text: '{"error":"会话超时"}' },
+  ]) {
+    const client = new SessionClient({}, { pageLoader: async () => page })
+    await assert.rejects(client.page(url), { name: 'AuthRequiredError' })
+  }
+})
+
 test('session client classifies THEOL timeout permission pages as authentication failures', async () => {
   const client = new SessionClient(
     { cookies: { get: async () => [] } },

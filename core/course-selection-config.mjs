@@ -1,5 +1,6 @@
 export const BASE = 'https://jwglxt.buct.edu.cn/jwglxt/'
 export const INDEX_URL = new URL('xsxk/zzxkyzb_cxZzxkYzbIndex.html?gnmkdm=N253512&layout=default', BASE).toString()
+export const CHOSEN_LIST_URL = new URL('xsxk/zzxkyzb_cxZzxkYzbChoosedDisplay.html?gnmkdm=N253512', BASE).toString()
 export const DISPLAY_URL = new URL('xsxk/zzxkyzb_cxZzxkYzbDisplay.html?gnmkdm=N253512', BASE).toString()
 export const COURSE_URL = new URL('xsxk/zzxkyzb_cxZzxkYzbPartDisplay.html?gnmkdm=N253512', BASE).toString()
 export const CLASS_URL = new URL('xsxk/zzxkyzbjk_cxJxbWithKchZzxkYzb.html?gnmkdm=N253512', BASE).toString()

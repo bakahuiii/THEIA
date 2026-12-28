@@ -164,15 +164,28 @@ export function toQueryString(values) {
   return params.toString()
 }
 
+function hasExpiredSessionMessage(text) {
+  return /没有权限访问本页面|登录时间超时|登录已超时|会话已过期|会话超时/u.test(text)
+    || (/请重新登录/u.test(text) && /权限|超时|过期/u.test(text))
+}
+
 export function htmlLooksLikeLogin(html, finalUrl = '') {
-  const urlText = String(finalUrl).toLowerCase()
-  const lower = String(html).toLowerCase()
-  const hasPasswordField = /<input\b[^>]*type\s*=\s*["']?password\b/i.test(lower)
-  const hasLoginMarker = /password|login|sso|cas|统一身份认证|请输入密码|密码登录|用户名密码/u.test(lower)
-  const hasExpiredSessionMarker = /没有权限访问本页面|登录时间超时|登录已超时|会话已过期|会话超时/u.test(lower)
-    || (/请重新登录/u.test(lower) && /权限|超时|过期/u.test(lower))
-  return hasExpiredSessionMarker
-    || ((/(?:experimental-auth-endpoint|portal|sidportal)\.buct\.edu\.cn/u.test(urlText) || urlText.includes('/login') || hasPasswordField) && hasLoginMarker)
+  const urlText = String(finalUrl).split(/[?#]/u, 1)[0].toLowerCase()
+  const text = String(html)
+  const loginUrl = /(?:experimental-auth-endpoint|portal|sidportal)\.buct\.edu\.cn/u.test(urlText) || urlText.includes('/login')
+  if (loginUrl && /password|login|sso|cas|统一身份认证|请输入密码|密码登录|用户名密码/iu.test(text)) return true
+  if (!/登录|权限|会话|password/iu.test(text)) return false
+
+  // Authenticated JWGLXT pages ship the same timeout translations and error
+  // handlers as the login screen. Only inspect page text for those messages.
+  if (!/^\s*</u.test(text)) return hasExpiredSessionMessage(text)
+  const markup = text.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+  if (/<input\b[^<>]*\stype\s*=\s*["']?password\b/i.test(markup)) return true
+  const pageText = markup.replace(/<[^<>]*>/g, '').trim()
+  if (pageText) return hasExpiredSessionMessage(pageText)
+  // Some expired sessions return just a script with an alert and redirect.
+  const alertText = text.match(/<script\b[^>]*>\s*(?:window\.)?alert\s*\(\s*["']([^"']*)["']/iu)?.[1]
+  return Boolean(alertText && hasExpiredSessionMessage(alertText))
 }
 
 export function htmlLooksLikeRateLimit(html) {

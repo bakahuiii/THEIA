@@ -272,7 +272,12 @@ export function WorkspaceChrome({
       </header>
       <GithubUpdateIndicator status={updateStatus} />
       {message && (
-        <section className="message-bar" data-kind={messageKind}>
+        <section
+          className="message-bar"
+          data-kind={messageKind}
+          role={messageKind === "error" ? "alert" : "status"}
+          aria-live={messageKind === "error" ? "assertive" : "polite"}
+        >
           <AlertCircle size={17} />
           <span>{message}</span>
           <button onClick={onDismissMessage} aria-label="关闭消息">

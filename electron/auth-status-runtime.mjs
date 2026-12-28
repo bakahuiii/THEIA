@@ -154,11 +154,11 @@ export function createAuthStatusRuntime({
       for (let attempt = 0; attempt < 2; attempt += 1) {
         assertAuthEpoch(epoch)
         const [jwglxt, theol] = await Promise.all([
-          freshSourceStatus('jwglxt'),
-          freshSourceStatus('theol'),
+          statuses?.jwglxt?.connected ? statuses.jwglxt : freshSourceStatus('jwglxt'),
+          statuses?.theol?.connected || statuses?.theol?.rateLimited ? statuses.theol : freshSourceStatus('theol'),
         ])
         statuses = { jwglxt, theol }
-        if ((jwglxt?.connected && theol?.connected) || attempt === 1) break
+        if ((jwglxt?.connected && (theol?.connected || theol?.rateLimited)) || attempt === 1) break
         await waitForAuthVerificationDelay(UNIFIED_AUTH_VERIFY_RETRY_DELAY_MS)
       }
 
@@ -178,7 +178,11 @@ export function createAuthStatusRuntime({
       await broadcastAuthStatus({ statusOverride: finalStatus })
       if (state.sync && (finalStatus.jwglxt.connected || finalStatus.theol.connected)) {
         try {
-          await getSyncOrchestrator().syncForegroundCampusData()
+          assertAuthEpoch(epoch)
+          await getSyncOrchestrator().syncForegroundCampusData({
+            verifiedTheolStatus: statuses.theol,
+            skipTheol: statuses.theol?.rateLimited === true,
+          })
         } catch (error) {
           void writeDiagnostic('sync.post_unified_auth_failed', { reason, error: diagnosticError(error) })
         }

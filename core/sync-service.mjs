@@ -92,6 +92,7 @@ export class SyncService {
   async syncNow(options = {}) {
     const { sources, domainsBySource, freeClassroom } = normalizeSyncRequest(options)
     const foreground = options?.foreground === true
+    const verifiedTheolStatus = foreground && options?.verifiedTheolStatus?.connected ? options.verifiedTheolStatus : null
     if (this.syncDisabled) throw new SyncDisabledError()
     if (this.syncBatchFinishing) {
       await this.syncBatchFinishing
@@ -102,6 +103,7 @@ export class SyncService {
           ? { domains: domainsBySource[sources[0]] }
           : {}),
         ...(freeClassroom ? { freeClassroom } : {}),
+        ...(verifiedTheolStatus ? { verifiedTheolStatus } : {}),
       })
     }
     const generation = this.syncGeneration
@@ -115,6 +117,7 @@ export class SyncService {
       },
     } : {}
     if (sources.includes('theol')) {
+      if (verifiedTheolStatus) adapterOptionsBySource.theol = { verifiedTheolStatus }
       const scope = currentTheolCourseScope(this.store.snapshot())
       if (scope.titles.length) {
         adapterOptionsBySource.theol = {

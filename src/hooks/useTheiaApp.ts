@@ -37,6 +37,7 @@ import {
   visibleAdvisorItems,
 } from "./advisor-presentation.mjs";
 import { projectBrowserRendererSnapshot } from "../user-data-view";
+import { createCampusDataChangeTracker, mergeCampusDataChangeMessages } from "./campus-data-changes.mjs";
 
 type SyncFreshness = {
   kind: "syncing" | "failed" | "idle" | "ready";
@@ -175,8 +176,14 @@ export function useTheiaApp() {
   const courseSelectionCandidatesRequestSequence = useRef(0);
   const advisorOverviewRequestSequence = useRef(0);
   const rendererStartedAt = useRef(Date.now());
+  const campusDataChangeTracker = useRef(createCampusDataChangeTracker());
 
   const applyRendererSnapshot = useCallback((snapshot: CampusState) => {
+    const dataUpdateMessage = campusDataChangeTracker.current.observe(snapshot);
+    if (dataUpdateMessage) {
+      setMessage((previous) => mergeCampusDataChangeMessages(previous, dataUpdateMessage));
+      setMessageKind("success");
+    }
     setState(projectBrowserRendererSnapshot(snapshot));
     // A campus snapshot can invalidate the inputs behind the previous
     // recommendation. Clear it before starting any replacement request so the

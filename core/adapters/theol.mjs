@@ -18,6 +18,7 @@ import { extractTheolVisibleText, materializeTheolUeditorFrame } from '../theol-
 
 const BASE = 'https://course.buct.edu.cn/meol/'
 const PERSONAL = new URL('personal.do', BASE).toString()
+const VERIFIED_HOME_MAX_AGE_MS = 10_000
 const COURSE_LIST = new URL('lesson/blen.student.lesson.list.jsp', BASE).toString()
 const WELCOME = new URL('welcomepage/student/index.jsp', BASE).toString()
 const MOBILE_UNDONE_TASKS = 'http://course.buct.edu.cn/mobile/stuUnDoTaskList.do'
@@ -462,6 +463,11 @@ function notAttemptedAssignments() {
 }
 
 export class TheolAdapter {
+  // Only the exact in-process status object from this adapter can pass a
+  // freshly verified, parsed home to the immediately following login sync.
+  // Never attach campus content to an IPC status or retain the page HTML.
+  #verifiedHomes = new WeakMap()
+
   constructor(client, { archiveStore = null } = {}) {
     this.client = client
     this.archiveStore = archiveStore
@@ -476,13 +482,19 @@ export class TheolAdapter {
 
   async status() {
     const checkedAt = new Date().toISOString()
+    this.#verifiedHomes = new WeakMap()
     try {
       const result = await this.page(PERSONAL, { source: '北化在线THEOL' })
       const parsed = parseTheolHome(result.text, result.url)
       if (!parsed.loggedIn) throw new AuthRequiredError('北化在线THEOL', result.url)
-      return { connected: true, checkedAt, url: result.url }
+      const status = { connected: true, checkedAt, url: result.url }
+      this.#verifiedHomes.set(status, { home: parsed, url: result.url, capturedAt: Date.now() })
+      return status
     } catch (error) {
-      return { connected: false, checkedAt, authRequired: error instanceof AuthRequiredError, error: compactError(error) }
+      return {
+        connected: false, checkedAt, authRequired: error instanceof AuthRequiredError, error: compactError(error),
+        ...(isSourceRateLimited(error) ? { rateLimited: true, retryAfterMs: error.retryAfterMs } : {}),
+      }
     }
   }
 
@@ -493,10 +505,18 @@ export class TheolAdapter {
     }
     const wants = (domain) => requested === null || requested.has(domain)
     const wantsCourseDetails = requested?.has('course-details') === true
-    const capturedAt = new Date().toISOString()
+    const verified = this.#verifiedHomes.get(options.verifiedTheolStatus)
+    this.#verifiedHomes = new WeakMap()
+    const ageMs = verified ? Date.now() - verified.capturedAt : Infinity
+    const reuse = ageMs >= 0 && ageMs <= VERIFIED_HOME_MAX_AGE_MS
+    if (reuse) {
+      this.client.assertRateLimitClear?.(PERSONAL, '北化在线THEOL')
+      this.client.diagnostic?.('theol.verified_home_reused', { ageMs })
+    }
+    const capturedAt = new Date(reuse ? verified.capturedAt : Date.now()).toISOString()
     const errors = []
-    let homeResult = await this.page(PERSONAL, { source: '北化在线THEOL' })
-    let home = parseTheolHome(homeResult.text, homeResult.url)
+    let homeResult = reuse ? { url: verified.url } : await this.page(PERSONAL, { source: '北化在线THEOL' })
+    let home = reuse ? verified.home : parseTheolHome(homeResult.text, homeResult.url)
     if (!home.loggedIn) throw new AuthRequiredError('北化在线THEOL', homeResult.url)
     const needsCourses = wants('courses') || wantsCourseDetails
     if (!home.courses.length && needsCourses) {
