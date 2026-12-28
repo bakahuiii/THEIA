@@ -463,6 +463,19 @@ function recordTerm(record, fallback) {
   ) || fallback
 }
 
+function selectedCourseRecordTerm(record, fallback) {
+  const selectionYear = value(record, 'xkxnm')
+  const selectionSemester = value(record, 'xkxqm')
+  if (!selectionYear && !selectionSemester) return fallback
+  // xkxnm/xkxqm describe the selection term. xnm/xqm describe the offered
+  // course term and can legitimately point at a different semester after the
+  // next term's course schedule has been published.
+  return parseAcademicTerm(
+    selectionYear || fallback?.year,
+    selectionSemester || fallback?.term,
+  )
+}
+
 function rowValues($, row, headers) {
   const cells = $(row).find('td').toArray().map((node) => normalizeText($(node).text()))
   const result = {}
@@ -633,22 +646,28 @@ export function parseJwExams(body, { term, sourceUrl, capturedAt = new Date().to
   }).filter((item) => item.courseName !== '未命名考试' || item.examTime)
 }
 
-export function parseJwSelectedCourses(body, { term, sourceUrl, capturedAt = new Date().toISOString(), validateChosenList = false } = {}) {
+export function parseJwSelectedCourses(body, { term, sourceUrl, capturedAt = new Date().toISOString(), validateChosenList = false, onDiagnostic } = {}) {
   // The read-only selection list uses a JSON array, including [] for terms
   // without courses. A different response must not erase earlier snapshots.
   const records = validateChosenList ? parseMaybeJson(body) : recordsFromBody(body)
   if (!Array.isArray(records)) throw new Error('已选课程备用查询未返回课程列表')
-  return records.map((record) => {
-    const itemTerm = recordTerm(record, term)
+  let mismatchedRows = 0
+  const selectedCourses = records.map((record) => {
+    const itemTerm = validateChosenList ? selectedCourseRecordTerm(record, term) : recordTerm(record, term)
     const courseCode = courseCodeFrom(record, ['kch', 'courseCode', '课程代码', 'kch_id'])
     const classId = normalizeText(value(record, 'jxb_id', 'do_jxb_id', 'classId')) || null
     const title = normalizeText(value(record, 'kcmc', 'courseName', 'title', '课程名称'))
     if (validateChosenList) {
-      const selectionTerm = parseAcademicTerm(
-        value(record, 'xkxnm', 'xnm', 'xn', 'year'),
-        value(record, 'xkxqm', 'xqm', 'xq', 'semester'),
-      )
-      if (!title || itemTerm?.id !== term?.id || selectionTerm?.id !== term?.id) {
+      if (itemTerm?.id !== term?.id) {
+        mismatchedRows += 1
+        return null
+      }
+      if (!title) {
+        onDiagnostic?.('jwglxt.selected_courses_invalid_row', {
+          termId: term?.id || null,
+          recordCount: records.length,
+          reason: 'missing_course_title',
+        })
         throw new Error('已选课程备用查询返回的课程或学期信息不完整或不匹配')
       }
     }
@@ -673,6 +692,18 @@ export function parseJwSelectedCourses(body, { term, sourceUrl, capturedAt = new
       capturedAt,
     }
   }).filter(Boolean)
+
+  if (validateChosenList && mismatchedRows) {
+    onDiagnostic?.('jwglxt.selected_courses_rows_filtered', {
+      termId: term?.id || null,
+      mismatchedRows,
+      matchedRows: selectedCourses.length,
+    })
+    if (!selectedCourses.length) {
+      throw new Error('已选课程备用查询返回的课程或学期信息不完整或不匹配')
+    }
+  }
+  return selectedCourses
 }
 
 export function parseJwNotices(body, { sourceUrl, capturedAt = new Date().toISOString() } = {}) {

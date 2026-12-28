@@ -616,6 +616,7 @@ export const JWGLXT_SYNC_METHODS = {
           const parsed = parseJwSelectedCourses(body, {
             term: t, sourceUrl: useChosenList ? CHOSEN_LIST_URL : selectedCoursesUrl, capturedAt,
             validateChosenList: useChosenList,
+            onDiagnostic: this.onDiagnostic,
           })
           fetchLog.push({ termId: t.id, count: parsed.length })
           allSelectedCourses.push(...parsed)
